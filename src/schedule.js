@@ -1,0 +1,69 @@
+const DAY = 86400000;
+
+export function dateNumber(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Invalid start date");
+  const timestamp = Date.parse(`${date}T00:00:00Z`);
+  if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== date) {
+    throw new Error("Invalid start date");
+  }
+  return timestamp / DAY;
+}
+
+export function validateConfig(config) {
+  const start = dateNumber(config.startDate);
+  if (new Date(start * DAY).getUTCDay() !== 1) throw new Error("Start date must be Monday");
+  if (!Array.isArray(config.rooms) || config.rooms.length !== 4 ||
+      config.rooms.some(room => typeof room !== "string" || !room.trim() || room.length > 100)) {
+    throw new Error("Exactly four room names are required");
+  }
+  if (!Number.isInteger(config.hour) || config.hour < 0 || config.hour > 23 ||
+      !Number.isInteger(config.minute) || config.minute < 0 || config.minute > 59) {
+    throw new Error("Invalid reminder time");
+  }
+  new Intl.DateTimeFormat("en", { timeZone: config.timeZone }).format();
+}
+
+export function currentTurn(config, now = new Date()) {
+  validateConfig(config);
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: config.timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(now).map(p => [p.type, p.value]));
+  const date = `${parts.year}-${parts.month}-${parts.day}`;
+  // Before the local cutover time, the previous calendar day still owns the turn.
+  const effectiveDay = dateNumber(date) -
+    (Number(parts.hour) * 60 + Number(parts.minute) < config.hour * 60 + config.minute ? 1 : 0);
+  const index = Math.floor((effectiveDay - dateNumber(config.startDate)) / 7);
+  if (index < 0) return null;
+  const dueDate = new Date((dateNumber(config.startDate) + index * 7) * DAY).toISOString().slice(0, 10);
+  return { index, room: config.rooms[index % 4], dueDate };
+}
+
+export function messageText(record) {
+  const opening = `🧹 Weekly cleaning duty\n\n🏠 ${record.room}\nWeek starting ${record.dueDate}\n\nPlease clean the shared areas, then tap ✅ Done.`;
+  if (!record.completed) return opening;
+  return `${opening}\n\n✅ Done — ${record.completed.name}\nRecorded: ${record.completed.at}`;
+}
+
+export function scheduleText(config, now, completed, enabled) {
+  const current = currentTurn(config, now);
+  const formatDate = index => new Intl.DateTimeFormat("en-GB", {
+    timeZone: "UTC", day: "numeric", month: "short", year: "numeric",
+  }).format(new Date((dateNumber(config.startDate) + index * 7) * DAY));
+  const time = `${String(config.hour).padStart(2, "0")}:${String(config.minute).padStart(2, "0")}`;
+  const lines = ["🧹 Cleaning schedule", `Changes every Monday at ${time} (${config.timeZone}).`];
+  if (!enabled) lines.push("⏸ Automatic reminders are paused.");
+  if (current) {
+    lines.push("", `🏠 Current: ${current.room}`, `${formatDate(current.index)} → ${formatDate(current.index + 1)}`,
+      completed ? "✅ Done" : "⏳ Not marked done", "", "Upcoming turns:");
+  } else {
+    lines.push("", `Rotation starts ${formatDate(0)} at ${time}.`, "", "Upcoming turns:");
+  }
+  const first = current ? current.index + 1 : 0;
+  const count = current ? 3 : 4;
+  for (let index = first; index < first + count; index++) {
+    lines.push(`${formatDate(index)} — ${config.rooms[index % 4]}`);
+  }
+  lines.push("", "Then the four-room rotation repeats.");
+  return lines.join("\n");
+}

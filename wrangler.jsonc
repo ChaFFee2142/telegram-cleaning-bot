@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "telegram-cleaning-bot",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-02",
+  "workers_dev": true,
+  // Workers Builds runs this before deployment, including the default npx wrangler deploy.
+  "build": { "command": "npm test" },
+  "vars": { "BOT_ENABLED": "false" },
+  "durable_objects": {
+    "bindings": [{ "name": "ROTATION", "class_name": "RotationStore" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RotationStore"] }],
+  // Independent backup: check every 10 minutes. UTC; local time is evaluated in code.
+  "triggers": { "crons": ["*/10 * * * *"] },
+  "observability": { "enabled": true }
+}

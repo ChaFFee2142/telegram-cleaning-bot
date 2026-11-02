@@ -1,0 +1,32 @@
+export class TelegramError extends Error {
+  constructor(code, { definitive = false, retryAfter = 0 } = {}) {
+    super(code);
+    this.definitive = definitive;
+    this.retryAfter = retryAfter;
+  }
+}
+
+export function telegramClient(token, fetcher = fetch) {
+  return async (method, payload) => {
+    if (!token) throw new TelegramError("BOT_TOKEN_MISSING", { definitive: true });
+    let response, body;
+    try {
+      response = await fetcher(`https://api.telegram.org/bot${token}/${method}`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload), signal: AbortSignal.timeout(12000),
+      });
+      body = await response.json();
+    } catch {
+      // Never expose the URL, which contains the bot token.
+      throw new TelegramError("TELEGRAM_DELIVERY_UNKNOWN");
+    }
+    if (body.ok === true && response.ok) return body.result;
+    if (method === "editMessageText" && body.error_code === 400 &&
+        /message is not modified/i.test(body.description ?? "")) return true;
+    // An explicit 4xx rejection is safe to retry; a timeout or server error isn't.
+    const definitive = body.ok === false && body.error_code >= 400 && body.error_code < 500;
+    throw new TelegramError(`TELEGRAM_${Number(body.error_code) || response.status}`, {
+      definitive, retryAfter: Math.min(86400, Math.max(0, Number(body.parameters?.retry_after) || 0)),
+    });
+  };
+}

@@ -1,0 +1,16 @@
+{
+  "name": "telegram-cleaning-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "wrangler deploy --dry-run",
+    "admin": "node --env-file-if-exists=.env scripts/admin.js",
+    "init-secrets": "node scripts/init-secrets.js"
+  },
+  "devDependencies": { "wrangler": "4.156.2" }
+}
