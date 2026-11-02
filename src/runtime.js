@@ -1,6 +1,8 @@
 import { dateNumber } from "./schedule.js";
 import { UserError } from "./user-error.js";
 const DAY = 86400000;
+// Backward-compatible read: existing stored versions keep their weeks field untouched.
+export const intervalDays = version => version.intervalDays ?? version.weeks * 7;
 export const dateString = day => new Date(day * DAY).toISOString().slice(0, 10);
 const localFormatter = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Warsaw", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 function localWall(ms) {
@@ -28,8 +30,8 @@ export function assignment(model, index) {
   const roomId = model.overrides[index] ?? v.rooms[offset % v.rooms.length].id;
   const room = v.rooms.find(r => r.id === roomId);
   if (!room) throw new UserError("Invalid saved room assignment.");
-  const dueDate = dateString(dateNumber(v.startDate) + offset * v.weeks * 7);
-  return { index, roomId, room: room.name, dueDate, chatId: v.chatId, version: v.id, frequencyWeeks: v.weeks,
+  const dueDate = dateString(dateNumber(v.startDate) + offset * intervalDays(v));
+  return { index, roomId, room: room.name, dueDate, chatId: v.chatId, version: v.id, frequencyWeeks: intervalDays(v) / 7,
     dueAt: warsawInstant(dueDate, v.hour, v.minute) };
 }
 
@@ -37,7 +39,7 @@ export function current(model, now) {
   const time = now.getTime();
   const v = model.versions.findLast(v => warsawInstant(v.startDate, v.hour, v.minute) <= time);
   if (!v) return null;
-  let offset = Math.floor((Math.floor(localWall(time) / DAY) - dateNumber(v.startDate)) / (v.weeks * 7));
+  let offset = Math.floor((Math.floor(localWall(time) / DAY) - dateNumber(v.startDate)) / intervalDays(v));
   let index = v.baseIndex + Math.max(0, offset);
   if (v.endIndex != null) index = Math.min(index, v.endIndex);
   if (assignment(model, index).dueAt > time) index--;
@@ -50,7 +52,7 @@ export function validateVersion(v) {
   if (!Array.isArray(v.rooms) || v.rooms.length < 1 || v.rooms.length > 12 ||
       v.rooms.some(r => !/^[a-zA-Z0-9_-]{1,32}$/.test(r.id) || typeof r.name !== "string" || !r.name.trim() || r.name.length > 80 || /[\r\n\u0000-\u001f]/.test(r.name)) ||
       new Set(v.rooms.map(r => r.id)).size !== v.rooms.length) throw new UserError("Use 1–12 rooms with unique IDs and names of 1–80 characters.");
-  if (!Number.isInteger(v.weeks) || v.weeks < 1 || v.weeks > 12) throw new UserError("Frequency must be 1–12 weeks.");
+  if (!Number.isInteger(intervalDays(v)) || intervalDays(v) < 1 || intervalDays(v) > 365) throw new UserError("Frequency must be 1–365 calendar days.");
   if (!Number.isInteger(v.hour) || v.hour < 0 || v.hour > 23 || !Number.isInteger(v.minute) || v.minute < 0 || v.minute > 59) throw new UserError("Enter a valid 24-hour time, such as 10:00.");
   if (!/^-?[1-9]\d{0,15}$/.test(v.chatId ?? "")) throw new UserError("Choose a registered target chat first.");
   dateNumber(v.startDate);

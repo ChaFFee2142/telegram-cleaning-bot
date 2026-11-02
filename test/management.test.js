@@ -210,7 +210,7 @@ test("add, reorder and remove rooms are drafts until a versioned confirmation", 
 test("settings preview clears future swaps explicitly and keeps historical records", async () => {
   const f = setup(); let model = await f.engine.runtime.read(); model = await f.engine.runtime.swap(model, 0, 2);
   await f.storage.put("runtime:v1", model);
-  const id = await f.open(); await f.click(id, "settings"); await f.click(id, "frequency"); await f.input(id, "2");
+  const id = await f.open(); await f.click(id, "settings"); await f.click(id, "frequency"); await f.click(id, "period", 14);
   await f.click(id, "weekday"); await f.click(id, "day", 3); await f.click(id, "time"); await f.input(id, "11:30");
   await f.click(id, "preview"); assert.match((await f.storage.get(`menu:${id}`)).preview, /2 future swapped assignments will be cleared/);
   await f.click(id, "confirm"); model = await f.engine.runtime.read();
@@ -348,4 +348,44 @@ test("DST repeated hour does not send twice and start-date changes need confirma
   assert.equal((await f.engine.runtime.read()).versions[0].startDate, "2026-10-25");
   await f.click(id, "preview"); await f.click(id, "confirm");
   assert.equal((await f.engine.runtime.read()).versions.at(-1).startDate, "2026-12-02");
+});
+
+test("custom days are previewed and confirmed without changing existing weekly state", async () => {
+  const f = setup(); const id = await f.open();
+  const original = await f.engine.runtime.read();
+  await f.click(id, "settings"); await f.click(id, "frequency"); await f.click(id, "days");
+  for (const invalid of ["0", "366", "1.5", "-3", "weekly"]) {
+    await f.input(id, invalid);
+    assert.equal((await f.storage.get(`menu:${id}`)).screen, "input");
+  }
+  await f.input(id, "3"); await f.click(id, "preview");
+  assert.match((await f.storage.get(`menu:${id}`)).preview, /2026-11-09, 2026-11-12, 2026-11-15, 2026-11-18/);
+  assert.deepEqual(await f.engine.runtime.read(), original);
+  await f.click(id, "confirm");
+  const model = await f.engine.runtime.read();
+  assert.equal(model.versions[0].intervalDays, 3);
+  assert.equal(assignment(model, 1).dueDate, "2026-11-12");
+  assert.equal(assignment(model, 4).room, "Vladimir");
+});
+
+test("existing week versions retain dates and daily preset uses one calendar day", async () => {
+  const f = setup(); const old = await f.engine.runtime.read();
+  old.versions[0].weeks = 2; await f.storage.put("runtime:v1", old);
+  assert.equal(assignment(await f.engine.runtime.read(), 1).dueDate, "2026-11-23");
+  const id = await f.open(); await f.click(id, "settings"); await f.click(id, "frequency"); await f.click(id, "period", 1);
+  await f.click(id, "preview"); await f.click(id, "confirm");
+  assert.equal(assignment(await f.engine.runtime.read(), 1).dueDate, "2026-11-10");
+});
+
+test("three-day periods cross months and DST at constant Warsaw time", async () => {
+  const f = setup(true); const model = await f.engine.runtime.read();
+  model.versions[0].startDate = "2027-03-26"; model.versions[0].intervalDays = 3;
+  await f.storage.put("runtime:v1", model);
+  assert.equal(new Date(assignment(model, 0).dueAt).toISOString(), "2027-03-26T09:00:00.000Z");
+  assert.equal(new Date(assignment(model, 1).dueAt).toISOString(), "2027-03-29T08:00:00.000Z");
+  assert.equal(assignment(model, 2).dueDate, "2027-04-01");
+  f.setTime("2027-03-29T07:59:59Z"); assert.equal((await f.engine.currentAssignment()).index, 0);
+  f.setTime("2027-03-29T08:00:00Z"); assert.equal((await f.engine.tick()).turn.index, 1);
+  assert.equal((await f.engine.tick()).status, "already_sent");
+  assert.match(await f.engine.scheduleView(), /2027-04-01 10:00/);
 });

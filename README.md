@@ -16,7 +16,7 @@ Send `/menu` in the target group or privately to the bot, then select **Admin**.
 | 🧪 Test Reminder | Send a production-format reminder to **your private chat only** |
 | 🔄 Swap Turns | Select two of the next eight turns, preview, then confirm |
 | 👥 Manage Rooms | Rename, move up/down, add or remove future rooms |
-| ⚙️ Settings | Change weekday, Warsaw time, 1–12 week frequency, start date and target chat |
+| ⚙️ Settings | Change start weekday, Warsaw time, 1–365 day frequency, start date and target chat |
 | ⏸ Pause / ▶️ Resume | Confirm an immediate persisted enabled-state change |
 | 📜 Changes / Undo | Review recent changes and safely reverse an upcoming swap |
 
@@ -59,7 +59,11 @@ The original configuration guard is preserved for legacy state. Confirmed Telegr
 
 Changes start at the next unstarted assignment, or at a later selected start. The draft order begins with the next regular room, so renaming alone does not restart the rotation. A future start date determines the weekday. The new handover cannot be earlier than the already-planned next handover; if changing the time earlier, choose a later start date. A later start extends the current duty until that date, without generating extra reminders in the gap. A new draft replaces any not-yet-started future schedule only after confirmation.
 
-The preview explicitly lists removed rooms and the number of future swapped assignments that will be cleared by a room/timing migration. Confirm only if that effect is intended. Historical swaps remain recorded. Active rooms can number 1–12; frequency is 1–12 calendar weeks. Warsaw DST gaps move forward by the missing hour; repeated autumn times use the first occurrence.
+The preview explicitly lists removed rooms and the number of future swapped assignments that will be cleared by a room/timing migration. Confirm only if that effect is intended. Historical swaps remain recorded. Active rooms can number 1–12; frequency is 1–365 calendar days. Warsaw DST gaps move forward by the missing hour; repeated autumn times use the first occurrence.
+
+**Custom day intervals:** open **Admin → Settings → Frequency**. Choose a preset (daily, 3 days, 5 days, weekly, 2 weeks or 4 weeks), or **Custom days…** and enter a whole number. Then **Preview changes → Confirm**. The preview lists the next four dates. Weekly remains 7 days; old saved weekly schedules remain compatible. For intervals not divisible by 7, the weekday naturally changes each turn. “Start weekday” only sets the first date; every turn keeps the selected Warsaw clock time. Three calendar days can therefore span 71 or 73 hours across DST, rather than always exactly 72 hours.
+
+No GitHub or Cloudflare cron changes are needed: both already check regularly, while the persisted calendar decides whether a reminder is due. Changing the interval never sends past turns or rewrites completions.
 
 To change the target group, add the bot there and have an authorized admin send `/setup@boiko_n8n_test_bot` in that group. Select the discovered chat under **Settings → Target chat**, preview and confirm. The new target applies from the future schedule version; old Done buttons still update the old chat. Private-chat targets remain available for initial testing. For this one-time setup, secret `CHAT_ID` is the bootstrap value; after adoption, the confirmed runtime target is authoritative.
 
@@ -143,7 +147,7 @@ Telegram button ─> authenticated webhook ────────────�
 
 Cloudflare stores delivery and completion records persistently in a SQLite-backed Durable Object. Both schedulers use the same object and serialize operations. GitHub receives only a scheduling key; **the Telegram token lives in Cloudflare Secrets**.
 
-Calendar weeks determine rotation across month/year boundaries and daylight-saving changes. GitHub's UTC heartbeat runs hourly; the Worker interprets Warsaw time. Cloudflare checks at minutes 00, 10, 20, 30, 40 and 50.
+Calendar days determine rotation across month/year boundaries and daylight-saving changes (7 days by default). GitHub's UTC heartbeat runs hourly; the Worker interprets Warsaw time. Cloudflare checks at minutes 00, 10, 20, 30, 40 and 50.
 
 10:00 is the due time, not a guaranteed delivery second. Hosted schedules are best effort. After a delay, the next check sends the current week's reminder once. After a multiweek outage, old reminders are skipped to avoid flooding; room assignments stay tied to the calendar.
 
