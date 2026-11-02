@@ -1,6 +1,7 @@
 import { rotation } from "./config.js";
-import { RotationEngine } from "./engine.js";
+import { ManagedEngine } from "./managed-engine.js";
 import { telegramClient } from "./telegram.js";
+import { ManagementMenu, commands } from "./menu.js";
 
 const json = (body, status = 200) => Response.json(body, { status });
 const secretMatches = (actual, expected) => typeof expected === "string" && expected.length >= 32 && actual === expected;
@@ -24,6 +25,11 @@ export default {
     try { payload = body ? JSON.parse(body) : {}; }
     catch { return json({ error: "invalid_json" }, 400); }
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) return json({ error: "invalid_json" }, 400);
+    if (path === "/telegram" && payload.callback_query?.id) {
+      // Stop Telegram's spinner before waiting behind serialized storage/network work.
+      try { await telegramClient(env.BOT_TOKEN)("answerCallbackQuery", { callback_query_id: payload.callback_query.id }); }
+      catch { /* Durable handling still proceeds if the callback acknowledgement expires. */ }
+    }
     const stub = env.ROTATION.get(env.ROTATION.idFromName("household-v1"));
     return stub.fetch(new Request(`https://internal${path}`, {
       method: "POST", headers: { "content-type": "application/json" },
@@ -44,7 +50,7 @@ export class RotationStore {
     this.state = state;
     this.env = env;
     this.telegram = telegramClient(env.BOT_TOKEN);
-    this.engine = new RotationEngine(state.storage, rotation, env.CHAT_ID, this.telegram);
+    this.engine = new ManagedEngine(state.storage, rotation, env.CHAT_ID, this.telegram, env.BOT_ENABLED === "true");
     // DO requests can interleave across fetch awaits. Serialize the whole operation.
     this.queue = Promise.resolve();
   }
@@ -63,7 +69,8 @@ export class RotationStore {
   async handle(request) {
     const { payload, origin } = await request.json();
     const path = new URL(request.url).pathname;
-    if (path === "/admin/status") return json({ enabled: this.env.BOT_ENABLED === "true", ...await this.engine.status() });
+    const admin = new ManagementMenu(this.engine, this.env.ADMIN_USER_IDS);
+    if (path === "/admin/status") return json({ enabled: this.env.BOT_ENABLED === "true", telegramAdminConfigured: admin.ids.size > 0, ...await this.engine.status() });
     if (path === "/admin/resolve") return json(await this.engine.resolve(payload));
     if (path === "/admin/commands") {
       await this.registerCommands();
@@ -92,17 +99,31 @@ export class RotationStore {
         last_error_date: info.last_error_date, last_error_message: info.last_error_message });
     }
     if (path === "/tick") {
-      if (this.env.BOT_ENABLED !== "true") return json({ status: "disabled" });
+      await admin.repairTests();
+      if (this.engine.runtime ? !(await this.engine.runtime.read()).enabled : this.env.BOT_ENABLED !== "true") return json({ status: "disabled" });
       return json(await this.engine.tick());
     }
     if (path === "/telegram") {
-      if (payload.callback_query) return json(await this.engine.callback(payload.callback_query));
+      if (payload.callback_query) {
+        const query = payload.callback_query;
+        const test = /^testdone:([a-f0-9]{32})$/.exec(query.data ?? "");
+        if (test) return json(await admin.testCallback(query, test[1]));
+        if ((query.data ?? "").startsWith("m:")) return json(await admin.callback(query));
+        return json(await this.engine.callback(query));
+      }
       const message = payload.message;
+      const command = /^\/(admin|menu)(?:@boiko_n8n_test_bot)?\s*$/i.exec(message?.text ?? "");
+      if (command) return json(await admin.open(message, command[1].toLowerCase() === "admin"));
       if (message && /^\/schedule(?:@boiko_n8n_test_bot)?(?:\s|$)/i.test(message.text ?? "")) {
+        if (admin.isAdmin(message.from) && message.chat?.type === "private" && this.engine.runtime) {
+          // Admins can inspect the household rotation in their own private menu.
+          return json(await admin.open(message, true, "schedule"));
+        }
         return json(await this.engine.postSchedule(message, this.env.BOT_ENABLED === "true"));
       }
+      if (message?.text && this.engine.runtime && await admin.input(message)) return json({ status: "input_handled" });
       // During setup only: discover the group without sharing the token with another bot.
-      if (this.env.BOT_ENABLED !== "true" && message?.chat &&
+      if ((admin.isAdmin(message?.from) || (!admin.ids.size && this.env.BOT_ENABLED !== "true")) && message?.chat &&
           /^\/setup(?:@boiko_n8n_test_bot)?(?:\s|$)/i.test(message.text ?? "")) {
         const chats = await this.state.storage.get("discoveredChats") ?? [];
         const chat = { id: String(message.chat.id), title: message.chat.title || "Private chat", type: message.chat.type };
@@ -115,9 +136,15 @@ export class RotationStore {
 
   async registerCommands() {
     await this.telegram("setMyCommands", {
-      commands: [{ command: "schedule", description: "Show current cleaning duty and upcoming turns" }],
+      commands,
       scope: { type: "default" }, language_code: "",
     });
     await this.telegram("setChatMenuButton", { menu_button: { type: "commands" } });
+    const admin = new ManagementMenu(this.engine, this.env.ADMIN_USER_IDS);
+    for (const id of admin.ids) {
+      await this.telegram("setMyCommands", {
+        commands, scope: { type: "chat", chat_id: id }, language_code: "",
+      });
+    }
   }
 }

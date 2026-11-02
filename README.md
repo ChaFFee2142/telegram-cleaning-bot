@@ -4,6 +4,73 @@ Weekly reminders for **@boiko_n8n_test_bot**, using GitHub Actions and a Cloudfl
 
 **Deployment:** GitHub `main` is the source of truth for code and configuration. Cloudflare Workers Builds deploys that branch automatically. Reminders remain disabled during private-chat testing.
 
+**Routine operations now use Telegram:** application code belongs in GitHub, while the active schedule, room list, swaps and pause state live in the existing Durable Object. Code deployments do not reset those settings.
+
+## Telegram Menu → Admin
+
+Send `/menu` in the target group or privately to the bot, then select **Admin**. Authorized users can also open `/admin` directly. The panel edits the same message as you navigate.
+
+| Button | Operation |
+| --- | --- |
+| 📅 Schedule | View current completion and the next four assignments |
+| 🧪 Test Reminder | Send a production-format reminder to **your private chat only** |
+| 🔄 Swap Turns | Select two of the next eight turns, preview, then confirm |
+| 👥 Manage Rooms | Rename, move up/down, add or remove future rooms |
+| ⚙️ Settings | Change weekday, Warsaw time, 1–12 week frequency, start date and target chat |
+| ⏸ Pause / ▶️ Resume | Confirm an immediate persisted enabled-state change |
+| 📜 Changes / Undo | Review recent changes and safely reverse an upcoming swap |
+
+Back and Cancel discard unconfirmed drafts. Room removal happens only in a draft until you preview and confirm. For names, times and dates, the panel asks for text: **reply to the menu message in a group**; in private chat you can type normally. `/cancel` cancels pending text input. Each admin operates their own panel; another admin should open `/admin` instead of using someone else's panel. Panels expire after 30 minutes. Repeated/stale buttons refresh safely without replaying changes.
+
+Members can still use `/schedule` and live **✅ Done** without admin access. Group panels are visible to members, but only authorized user IDs can manage them. Private chat is preferable when you do not want settings visible to the household.
+
+### Register admins once
+
+1. Open a private conversation with the bot and press **Start**. This also allows the bot to deliver private test reminders.
+2. Use your numeric Telegram **user ID**, not a username or a negative group ID. During the original disabled setup, `/setup` in your private chat followed by `npm run admin -- status` shows its private chat ID, which equals your user ID. Verify the entry is `type: private`. Never use an ID supplied by an untrusted person.
+3. Store authorized IDs securely:
+
+```powershell
+npx wrangler secret put ADMIN_USER_IDS
+```
+
+At the prompt paste one numeric ID, or comma-separated IDs for multiple admins. Do not put this configuration in source code. Missing or malformed lists disable all admin privileges. The existing `BOT_TOKEN`, `ADMIN_SECRET`, `CRON_SECRET`, `WEBHOOK_SECRET` and `CHAT_ID` stay unchanged. No usernames are trusted for authorization.
+
+4. After the code is deployed by GitHub → Workers Builds, refresh suggestions:
+
+```powershell
+npm run admin -- commands
+npm run admin -- commands-info
+```
+
+5. Open `/admin` privately, try **Test Reminder**, and press its Done button. Repeat from **group `/menu` → Admin → Test Reminder**: the test must still arrive only in your private chat.
+
+### Private tests
+
+Tests use the **next upcoming assignment**, including approved swaps. The exact production renderer supplies the body, Done button and completed edit; a small `🧪 TEST — private preview` prefix identifies it. Test records, callbacks and edit retries are separate from household delivery/completion records. Tests do not bind or migrate live configuration, advance the rotation, or mark a scheduled reminder delivered. You can run repeated tests; redelivery of the same button does not create a second one. If a send times out, check the private chat before trying again. A group test failure normally means the administrator has not started the bot privately.
+
+### Swaps and historical safety
+
+Swaps change only the two selected future assignments within the same schedule version. Current/past turns and any turn with a delivery record are locked. Preview confirmation rechecks both dates and the runtime revision. Future regular order is unchanged. **Changes / Undo** can reverse a swap only while both turns are still future and have not been changed again. Every confirmed change records the numeric admin ID, time and before/after data; reversals do not erase the original audit entry.
+
+### Room and timing changes
+
+The original configuration guard is preserved for legacy state. Confirmed Telegram edits adopt a **versioned runtime schedule** using stable internal room IDs and name snapshots. Existing `turn:` records, messages and completions are never rewritten. Existing Done buttons continue referring to their original messages and rooms.
+
+Changes start at the next unstarted assignment, or at a later selected start. The draft order begins with the next regular room, so renaming alone does not restart the rotation. A future start date determines the weekday. The new handover cannot be earlier than the already-planned next handover; if changing the time earlier, choose a later start date. A later start extends the current duty until that date, without generating extra reminders in the gap. A new draft replaces any not-yet-started future schedule only after confirmation.
+
+The preview explicitly lists removed rooms and the number of future swapped assignments that will be cleared by a room/timing migration. Confirm only if that effect is intended. Historical swaps remain recorded. Active rooms can number 1–12; frequency is 1–12 calendar weeks. Warsaw DST gaps move forward by the missing hour; repeated autumn times use the first occurrence.
+
+To change the target group, add the bot there and have an authorized admin send `/setup@boiko_n8n_test_bot` in that group. Select the discovered chat under **Settings → Target chat**, preview and confirm. The new target applies from the future schedule version; old Done buttons still update the old chat. Private-chat targets remain available for initial testing. For this one-time setup, secret `CHAT_ID` is the bootstrap value; after adoption, the confirmed runtime target is authoritative.
+
+### Pause and resume
+
+Pause takes effect immediately after confirmation and survives restarts/redeploys. It stops automatic reminders, not the calendar or Done buttons. Resume sends no backlog: if the current assignment was already delivered, nothing is resent; if it is missing, the next normal scheduler check sends it once. Entirely missed older assignments are skipped. Test edit retries remain available while paused.
+
+`BOT_ENABLED` only sets the **initial** enabled state before runtime adoption. Once an admin confirms a runtime change, the persisted setting is authoritative and **Resume works without redeployment**, even if the original deployment still contains `BOT_ENABLED=false`.
+
+See [the compatibility audit and migration design](docs/management-design.md) for storage keys, atomicity, DST policies and rollback constraints. Deploying this update does not automatically migrate or remove rooms, change destinations, or enable reminders. Do not roll back to legacy-only code after adopting runtime settings without reviewing the persisted state; prefer a forward fix.
+
 ## Updating the running bot
 
 Edit locally, test, commit, and push to `main`. Cloudflare pulls that exact commit and deploys it to the existing `telegram-cleaning-bot` Worker. Do not edit production code in the Cloudflare dashboard or use local deployments for normal updates.
@@ -51,7 +118,7 @@ The first date is an assumed starting point; edit `src/config.js` before enablin
 
 ### Show the schedule on demand
 
-Telegram's command suggestions list `/schedule`, and the private-chat Menu button opens the command list. Registration happens during `npm run admin -- webhook`. For an existing deployment, update it and register the menu separately:
+Telegram's suggestions list `/menu`, `/schedule`, `/admin` and `/cancel`; the private-chat Menu button opens the command list. Registration happens during `npm run admin -- webhook`. For an existing deployment, update it and register suggestions separately:
 
 ```powershell
 # Push the updated code to main and wait for the Cloudflare build to succeed.
@@ -61,7 +128,7 @@ npm run admin -- commands-info
 
 Reopen the Telegram chat if its command suggestions have not refreshed. `/setup` remains a manual setup command rather than a household menu item. Existing language-specific or chat-specific command overrides set elsewhere can take precedence over this default menu. See [Telegram's command documentation](https://core.telegram.org/bots/features#commands).
 
-Send `/schedule` in the configured group (or `/schedule@boiko_n8n_test_bot` to address this bot explicitly). It posts the current room, its date range and completion status, followed by the next three turns. Before the first week, it lists the first four turns instead. It uses the same Monday 10:00 calendar as reminders and does not advance the rotation or create a Done button.
+Send `/schedule` in the configured group (or `/schedule@boiko_n8n_test_bot` to address this bot explicitly). It shows the current room, completion status and next four turns, using the active persisted calendar and swaps. It does not advance the rotation or create a Done button. Admins can also view it privately through the menu.
 
 The command works after `CHAT_ID` is configured, including while reminders are paused; the response labels the paused state. Other chats and commands addressed to other bots are ignored. In forum groups the reply stays in the command's topic. Repeated delivery of the same command is deduplicated persistently. If a network failure makes response delivery uncertain, send a fresh `/schedule` rather than waiting for an automatic resend. Once enabled checks have saved the rotation, schedule replies use that saved configuration.
 
@@ -190,9 +257,9 @@ If Git asks for identity, set your preferred Git name and email locally. Enter t
 
 The workflow must be on the repository's **default branch**. Enable Actions if prompted. Open **Actions → Check cleaning rotation → Run workflow**. It should return `disabled`, confirming GitHub can authenticate to the Worker.
 
-## 6. Enable reminders
+## 6. Enable reminders through Telegram
 
-Confirm names, date and time in `src/config.js` and the target `CHAT_ID`. Change `BOT_ENABLED` to `"true"` in `wrangler.jsonc`, commit and push that change, then wait for the Cloudflare build to succeed. Afterwards:
+Review **Admin → Schedule** and **Settings**, confirm the target group, then select **Resume** and confirm. No code edit or redeployment is required. Afterwards, optional terminal checks are:
 
 ```powershell
 npm run admin -- tick
@@ -203,12 +270,12 @@ Before 9 November at 10:00 Warsaw, `tick` returns `not_started`. After that it s
 
 When the first reminder arrives, press Done and verify that the original message changes and the button disappears. Check completion with `npm run admin -- status`. This live Telegram check is still required after deployment; automated tests simulate Telegram.
 
-The successful build deploys the enabled configuration from GitHub. Do not run a separate local deployment.
+The enabled state is persisted in the Durable Object. Do not run a separate local deployment for routine schedule changes.
 
 ## Reliability and recovery
 
 * **Persistence:** restarts and normal redeploys retain records. Do not delete the Worker, Durable Object namespace, migration entry, or change `household-v1`; this risks losing duplicate prevention.
-* **Config guard:** after the first enabled check, changes to room order, start date, timezone, time or chat ID are rejected. Plan a state migration for a live schedule change.
+* **Config guard:** direct legacy configuration changes remain guarded. Use the authenticated, confirmed Telegram migration for future room/timing/target changes instead of editing the original anchor in code.
 * **Repeated clicks:** first completion wins. Retries reapply the same edit; Telegram's “message is not modified” counts as success.
 * **Failed edits:** completion stays saved. Later checks retry pending edits. Deleted messages or lost bot permissions need operator attention. Inspect `pendingEdits` and Worker logs.
 * **Send rejections:** explicit Telegram 4xx errors retry on later checks, respecting `retry_after`. Fix credentials/permissions if rejections persist.
@@ -227,7 +294,7 @@ npm run admin -- tick
 
 Use the `index` from status, not a room number. Retrying can duplicate a message if it actually arrived. It only resends if that turn is still the current week; old weeks are not backfilled. When message links are available, the final number is the message ID. Otherwise, pressing Done when cleaning is complete is the simplest way to recover a delivered message.
 
-To pause reminders, set `BOT_ENABLED` to `"false"`, commit and push to `main`, then wait for the successful build. Existing Done buttons keep working. Scheduled retries of failed edits pause too.
+To pause reminders, use **Admin → Pause → Confirm**. Existing Done buttons keep working. Scheduled retries of failed live edits pause too; isolated private test edits can still be repaired.
 
 ```powershell
 npm run admin -- status

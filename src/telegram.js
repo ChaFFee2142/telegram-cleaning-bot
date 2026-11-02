@@ -13,7 +13,7 @@ export function telegramClient(token, fetcher = fetch) {
     try {
       response = await fetcher(`https://api.telegram.org/bot${token}/${method}`, {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload), signal: AbortSignal.timeout(12000),
+        body: JSON.stringify(payload), signal: AbortSignal.timeout(method === "answerCallbackQuery" ? 2500 : 12000),
       });
       body = await response.json();
     } catch {

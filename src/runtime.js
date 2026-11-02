@@ -1,0 +1,131 @@
+import { dateNumber } from "./schedule.js";
+import { UserError } from "./user-error.js";
+const DAY = 86400000;
+export const dateString = day => new Date(day * DAY).toISOString().slice(0, 10);
+const localFormatter = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Warsaw", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+function localWall(ms) {
+  const p = Object.fromEntries(localFormatter.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
+  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute);
+}
+
+// At a spring gap move forward by the gap; at an autumn fold choose the first occurrence.
+export function warsawInstant(date, hour, minute) {
+  const wall = dateNumber(date) * DAY + (hour * 60 + minute) * 60000;
+  const offsets = [...new Set([-12, 12].map(h => {
+    const t = wall + h * 3600000;
+    return localWall(t) - t;
+  }))];
+  const candidates = offsets.map(offset => wall - offset);
+  const exact = candidates.filter(t => localWall(t) === wall);
+  if (exact.length) return Math.min(...exact);
+  return candidates.filter(t => localWall(t) >= wall).sort((a, b) => localWall(a) - localWall(b))[0];
+}
+
+export function assignment(model, index) {
+  const v = model.versions.findLast(v => index >= v.baseIndex && (v.endIndex == null || index <= v.endIndex));
+  if (!v) throw new UserError("Assignment is outside this rotation.");
+  const offset = index - v.baseIndex;
+  const roomId = model.overrides[index] ?? v.rooms[offset % v.rooms.length].id;
+  const room = v.rooms.find(r => r.id === roomId);
+  if (!room) throw new UserError("Invalid saved room assignment.");
+  const dueDate = dateString(dateNumber(v.startDate) + offset * v.weeks * 7);
+  return { index, roomId, room: room.name, dueDate, chatId: v.chatId, version: v.id, frequencyWeeks: v.weeks,
+    dueAt: warsawInstant(dueDate, v.hour, v.minute) };
+}
+
+export function current(model, now) {
+  const time = now.getTime();
+  const v = model.versions.findLast(v => warsawInstant(v.startDate, v.hour, v.minute) <= time);
+  if (!v) return null;
+  let offset = Math.floor((Math.floor(localWall(time) / DAY) - dateNumber(v.startDate)) / (v.weeks * 7));
+  let index = v.baseIndex + Math.max(0, offset);
+  if (v.endIndex != null) index = Math.min(index, v.endIndex);
+  if (assignment(model, index).dueAt > time) index--;
+  return index < v.baseIndex ? null : assignment(model, index);
+}
+
+export function nextIndex(model, now) { return (current(model, now)?.index ?? -1) + 1; }
+
+export function validateVersion(v) {
+  if (!Array.isArray(v.rooms) || v.rooms.length < 1 || v.rooms.length > 12 ||
+      v.rooms.some(r => !/^[a-zA-Z0-9_-]{1,32}$/.test(r.id) || typeof r.name !== "string" || !r.name.trim() || r.name.length > 80 || /[\r\n\u0000-\u001f]/.test(r.name)) ||
+      new Set(v.rooms.map(r => r.id)).size !== v.rooms.length) throw new UserError("Use 1–12 rooms with unique IDs and names of 1–80 characters.");
+  if (!Number.isInteger(v.weeks) || v.weeks < 1 || v.weeks > 12) throw new UserError("Frequency must be 1–12 weeks.");
+  if (!Number.isInteger(v.hour) || v.hour < 0 || v.hour > 23 || !Number.isInteger(v.minute) || v.minute < 0 || v.minute > 59) throw new UserError("Enter a valid 24-hour time, such as 10:00.");
+  if (!/^-?[1-9]\d{0,15}$/.test(v.chatId ?? "")) throw new UserError("Choose a registered target chat first.");
+  dateNumber(v.startDate);
+}
+
+export class RuntimeRotation {
+  constructor(engine, initialEnabled) { this.engine = engine; this.storage = engine.storage; this.initialEnabled = initialEnabled; }
+  async read() {
+    const stored = await this.storage.get("runtime:v1");
+    if (stored) {
+      if (stored.schema !== 1) throw new UserError("RUNTIME_SCHEMA_UNSUPPORTED");
+      return stored;
+    }
+    const config = await this.engine.savedConfig();
+    const rooms = config.rooms.map((name, i) => ({ id: `room${i}`, name }));
+    const overrides = {};
+    for (const [i, name] of Object.entries(await this.storage.get("overrides") ?? {})) {
+      const room = rooms.find(r => r.name === name);
+      if (!room) throw new UserError("LEGACY_OVERRIDE_UNKNOWN_ROOM");
+      overrides[i] = room.id;
+    }
+    return { schema: 1, revision: 0, enabled: this.initialEnabled && !await this.storage.get("remindersPaused"), overrides,
+      versions: [{ id: "legacy", baseIndex: 0, startDate: config.startDate, hour: config.hour, minute: config.minute,
+        weeks: 1, chatId: String(config.chatId ?? this.engine.chatId ?? ""), rooms }] };
+  }
+
+  async assertFuture(model, indexes) {
+    const first = nextIndex(model, this.engine.now());
+    for (const index of indexes) {
+      if (!Number.isSafeInteger(index) || index < first || index > 99999999) throw new UserError("Only upcoming, unstarted turns can change.");
+      if (await this.storage.get(`turn:${index}`)) throw new UserError("A turn with a saved delivery record cannot change.");
+    }
+  }
+
+  async swap(model, a, b) {
+    await this.assertFuture(model, [a, b]);
+    if (a === b) throw new UserError("Choose two different turns.");
+    const left = assignment(model, a), right = assignment(model, b);
+    if (left.version !== right.version) throw new UserError("Choose turns in the same schedule version.");
+    if (left.roomId === right.roomId) throw new UserError("These turns already belong to the same room.");
+    const copy = structuredClone(model);
+    copy.overrides[a] = right.roomId;
+    copy.overrides[b] = left.roomId;
+    return copy;
+  }
+
+  async draft(model) {
+    const index = nextIndex(model, this.engine.now());
+    await this.assertFuture(model, [index]);
+    const turn = assignment(model, index);
+    const version = model.versions.find(v => v.id === turn.version);
+    // Rotate the list so an unchanged draft preserves the next room rather than restarting at room 1.
+    const offset = (index - version.baseIndex) % version.rooms.length;
+    return { ...structuredClone(version), baseIndex: index, endIndex: undefined, startDate: turn.dueDate,
+      rooms: [...version.rooms.slice(offset), ...version.rooms.slice(0, offset)] };
+  }
+
+  async migrate(model, draft) {
+    validateVersion(draft);
+    const index = nextIndex(model, this.engine.now());
+    if (draft.baseIndex !== index) throw new UserError("A turn started while this menu was open. Open Settings again.");
+    await this.assertFuture(model, [index]);
+    const boundary = assignment(model, index).dueAt;
+    if (warsawInstant(draft.startDate, draft.hour, draft.minute) < Math.max(boundary, this.engine.now().getTime() + 1)) {
+      throw new UserError("The new start must be at or after the next scheduled handover. Choose a later date if moving the time earlier.");
+    }
+    // Any unexpected future delivery locks migration instead of rewriting its assignment.
+    for (const [, record] of await this.storage.list({ prefix: "turn:" })) {
+      if (record.index >= index) throw new UserError("A future turn already has a delivery record; resolve it before changing settings.");
+    }
+    const copy = structuredClone(model);
+    copy.versions = copy.versions.filter(v => v.baseIndex < index);
+    if (copy.versions.length) copy.versions.at(-1).endIndex = index - 1;
+    copy.versions.push({ ...structuredClone(draft), id: `v${model.revision + 1}`, baseIndex: index });
+    for (const key of Object.keys(copy.overrides)) if (+key >= index) delete copy.overrides[key];
+    return copy;
+  }
+}

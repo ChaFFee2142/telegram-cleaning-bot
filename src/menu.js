@@ -1,0 +1,368 @@
+import { assignment, current, nextIndex, dateString, warsawInstant, validateVersion } from "./runtime.js";
+import { dateNumber, reminderContent } from "./schedule.js";
+import { UserError } from "./user-error.js";
+
+export const commands = [
+  { command: "menu", description: "Open the cleaning menu" },
+  { command: "schedule", description: "Show cleaning duty and upcoming turns" },
+  { command: "admin", description: "Open management (authorized users only)" },
+  { command: "cancel", description: "Cancel your pending menu input" },
+];
+export function parseAdminIds(value) {
+  if (!value) return new Set();
+  const parts = String(value).split(/[\s,]+/).filter(Boolean);
+  if (!parts.length || parts.some(id => !/^[1-9]\d{0,15}$/.test(id))) return new Set();
+  return new Set(parts);
+}
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const timeText = v => `${String(v.hour).padStart(2, "0")}:${String(v.minute).padStart(2, "0")}`;
+const cleanName = name => String(name || "Housemate").replace(/[\r\n\u0000-\u001f]/g, " ").slice(0, 80);
+
+export class ManagementMenu {
+  constructor(engine, ids) { this.engine = engine; this.storage = engine.storage; this.ids = parseAdminIds(ids); }
+  now() { return this.engine.now(); }
+  id() { return this.engine.uuid().replaceAll("-", ""); }
+  api(method, payload) { return this.engine.telegram(method, payload); }
+  isAdmin(from) { return !from?.is_bot && this.ids.has(String(from?.id)); }
+  async allowedChat(chat, from) {
+    if (!chat) return false;
+    if (chat.type === "private" && String(chat.id) === String(from?.id) && this.isAdmin(from)) return true;
+    const model = await this.engine.runtime.read();
+    const turn = current(model, this.now()) ?? assignment(model, 0);
+    return String(chat.id) === turn.chatId;
+  }
+  button(s, text, action, arg = "") {
+    const data = `m:${s.id}:${s.rev}:${action}${arg === "" ? "" : `:${arg}`}`;
+    if (new TextEncoder().encode(data).length > 64) throw new UserError("CALLBACK_TOO_LONG");
+    return { text, callback_data: data };
+  }
+  async screen(s) {
+    const model = await this.engine.runtime.read();
+    const b = (text, action, arg) => this.button(s, text, action, arg);
+    let text, rows = [];
+    if (s.screen === "menu") {
+      text = "🧹 Cleaning Menu";
+      rows = [[b("📅 Schedule", "schedule")], [b("🔧 Admin", "admin")]];
+    } else if (s.screen === "admin") {
+      text = `🧹 Cleaning Management\n${model.enabled ? "▶️ Reminders enabled" : "⏸ Reminders paused"}`;
+      rows = [[b("📅 Schedule", "schedule"), b("🧪 Test Reminder", "test")],
+        [b("🔄 Swap Turns", "swap"), b("👥 Manage Rooms", "rooms")],
+        [b("⚙️ Settings", "settings"), b(model.enabled ? "⏸ Pause" : "▶️ Resume", "toggle")],
+        [b("📜 Changes / Undo", "changes")], [b("Back", "menu")]];
+    } else if (s.screen === "schedule") {
+      text = await this.engine.scheduleView();
+      rows = [[b("Back", s.owner ? "admin" : "menu")]];
+    } else if (s.screen === "swap") {
+      const first = nextIndex(model, this.now());
+      text = s.first == null ? "🔄 Select the first upcoming turn." : "🔄 Select the other turn.";
+      for (let i = first; i < first + 8; i++) {
+        const t = assignment(model, i);
+        if (i !== s.first) rows.push([b(`${t.dueDate} — ${t.room}`, "pick", i)]);
+      }
+      rows.push([b("Back", "admin"), b("Cancel", "cancel")]);
+    } else if (s.screen === "confirm") {
+      text = s.preview;
+      rows = [[b("✅ Confirm", "confirm"), b("Cancel", "cancel")]];
+    } else if (s.screen === "rooms") {
+      text = "👥 Future rotation\n" + s.draft.rooms.map((r, i) => `${i + 1}. ${r.name}`).join("\n") +
+        `\n\nChanges start ${s.draft.startDate} at ${timeText(s.draft)}. Existing turns stay unchanged.`;
+      rows = s.draft.rooms.map((r, i) => [b(r.name, "room", i)]);
+      rows.push([b("➕ Add room", "add")], [b("Preview changes", "preview")], [b("Back", "admin"), b("Cancel", "cancel")]);
+    } else if (s.screen === "room") {
+      const i = s.roomIndex, room = s.draft.rooms[i];
+      text = `👥 ${room.name}\nPosition ${i + 1} of ${s.draft.rooms.length}`;
+      rows = [[b("✏️ Rename", "rename")], [b("↑ Move up", "up"), b("↓ Move down", "down")],
+        [b("Remove room", "remove")], [b("Back", "roomlist"), b("Cancel", "cancel")]];
+    } else if (s.screen === "settings") {
+      const v = s.draft;
+      text = `⚙️ Future schedule\nStart: ${v.startDate} (${DAYS[new Date(v.startDate + "T00:00:00Z").getUTCDay()]})\nTime: ${timeText(v)} Europe/Warsaw\nFrequency: every ${v.weeks} week(s)\nTarget: ${v.chatId || "not set"}\nReminders: ${model.enabled ? "enabled" : "paused"}`;
+      rows = [[b("Weekday", "weekday"), b("Time", "time")], [b("Frequency", "frequency"), b("Start date", "date")],
+        [b("Target chat", "target")], [b("Preview changes", "preview")], [b("Back", "admin"), b("Cancel", "cancel")]];
+    } else if (s.screen === "weekday") {
+      text = "Choose the future handover weekday. The start date moves forward to that weekday.";
+      rows = DAYS.map((name, i) => [b(name, "day", i)]);
+      rows.push([b("Back", "settinglist"), b("Cancel", "cancel")]);
+    } else if (s.screen === "target") {
+      text = "Choose a registered target chat. To register a new group, add the bot and send /setup there from an authorized admin account.";
+      const chats = await this.storage.get("discoveredChats") ?? [];
+      s.targets = chats.filter(c => ["private", "group", "supergroup"].includes(c.type)).slice(0, 10);
+      rows = s.targets.map((c, i) => [b(`${c.title} (${c.id})`.slice(0, 90), "chat", i)]);
+      rows.push([b("Back", "settinglist"), b("Cancel", "cancel")]);
+    } else if (s.screen === "input") {
+      text = s.prompt + "\n\nReply to THIS menu message with the value. In private chat you can also send the value normally.";
+      rows = [[b("Back", s.input === "rename" || s.input === "add" ? "roomlist" : "settinglist"), b("Cancel", "cancel")]];
+    } else if (s.screen === "changes") {
+      const entries = [...(await this.storage.list({ prefix: "audit:" })).entries()].sort((a, b) => b[1].at.localeCompare(a[1].at)).slice(0, 8);
+      text = "📜 Recent changes\n" + (entries.length ? entries.map(([, e]) => `${e.at}\n${e.description}`).join("\n\n") : "No changes yet.");
+      s.undoIds = [];
+      for (const [key, entry] of entries) if (entry.type === "swap" && !await this.storage.get(`undone:${key}`)) s.undoIds.push(key);
+      rows = s.undoIds.map((key, i) => [b(`Reverse swap ${i + 1}`, "undo", i)]);
+      rows.push([b("Back", "admin")]);
+    } else {
+      text = s.notice || "Done.";
+      rows = [[b("Back", s.owner ? "admin" : "menu"), b("Cancel", "cancel")]];
+    }
+    if (s.error) text = `${s.error}\n\n${text}`;
+    return { text, reply_markup: { inline_keyboard: rows } };
+  }
+
+  async open(message, admin = false, screen) {
+    if (!message?.from || message.from.is_bot || !Number.isSafeInteger(message.message_id)) return { status: "ignored" };
+    if (admin && !this.isAdmin(message.from)) return { status: "unauthorized" };
+    if (!await this.allowedChat(message.chat, message.from)) return { status: "ignored" };
+    const dedup = `menucmd:${message.chat.id}:${message.message_id}`;
+    const oldId = await this.storage.get(dedup);
+    if (oldId) return { status: "already_handled" };
+    const s = { id: this.id().slice(0, 16), rev: 0, owner: admin ? String(message.from.id) : null,
+      chatId: String(message.chat.id), private: message.chat.type === "private", threadId: message.message_thread_id,
+      screen: screen ?? (admin ? "admin" : "menu"), expires: this.now().getTime() + 1800000 };
+    const content = await this.screen(s);
+    await this.storage.put({ [dedup]: s.id, [`menu:${s.id}`]: s });
+    let result;
+    try { result = await this.api("sendMessage", { chat_id: s.chatId, ...content, ...(s.threadId ? { message_thread_id: s.threadId } : {}) }); }
+    catch (error) { if (error.definitive) await this.storage.delete(dedup); throw error; }
+    if (result?.message_id) await this.storage.put(`menu:${s.id}`, { ...s, messageId: result.message_id });
+    return { status: "menu_opened" };
+  }
+
+  async render(s) {
+    const content = await this.screen(s);
+    // Save screen choices (e.g. target chat IDs) before they are exposed as buttons.
+    await this.storage.put(`menu:${s.id}`, s);
+    await this.api("editMessageText", { chat_id: s.chatId, message_id: s.messageId, ...content });
+  }
+
+  async callback(query) {
+    const match = /^m:([a-f0-9]{16}):(\d+):([a-z]+)(?::([a-zA-Z0-9_-]+))?$/.exec(query.data ?? "");
+    if (!match) return { status: "ignored" };
+    const [, id, revision, action, arg] = match;
+    const s = await this.storage.get(`menu:${id}`);
+    const publicAction = ["menu", "schedule"].includes(action);
+    if (!s || !query.message || String(query.message.chat?.id) !== s.chatId ||
+        (s.messageId && s.messageId !== query.message.message_id) || query.from?.is_bot) {
+      await this.engine.answer(query, "This menu is not available. Send /menu again."); return { status: "ignored" };
+    }
+    if ((s.owner && s.owner !== String(query.from?.id)) || ((!publicAction || s.owner) && !this.isAdmin(query.from))) {
+      await this.engine.answer(query, "Only the authorized menu owner can manage this rotation. Use your own /admin."); return { status: "unauthorized" };
+    }
+    if (this.now().getTime() > s.expires || !await this.allowedChat(query.message.chat, query.from)) {
+      await this.engine.answer(query, "This menu expired. Open /menu again."); return { status: "expired" };
+    }
+    await this.engine.answer(query, +revision === s.rev ? "" : "Menu refreshed. Please choose again.");
+    s.messageId ??= query.message.message_id;
+    if (+revision !== s.rev) { await this.render(s); return { status: "stale" }; }
+    s.rev++;
+    s.error = undefined;
+    if (!publicAction) s.owner ??= String(query.from.id);
+    const model = await this.engine.runtime.read();
+    try { await this.act(s, action, arg, model, query); }
+    catch (error) {
+      if (!(error instanceof UserError) || /^[A-Z0-9_]+$/.test(error.message ?? "")) throw error;
+      s.error = error.message;
+      if (s.screen === "confirm") { s.screen = "admin"; s.pending = undefined; }
+    }
+    await this.render(s);
+    return { status: "menu_updated" };
+  }
+
+  async act(s, action, arg, model, query) {
+    const back = () => { s.screen = "admin"; s.pending = s.draft = s.input = s.first = undefined; };
+    if (action === "menu") { back(); s.owner = null; s.screen = "menu"; }
+    else if (action === "admin" || action === "cancel") back();
+    else if (action === "schedule") s.screen = "schedule";
+    else if (action === "test") {
+      if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
+      // Consume the button before the external send; duplicates cannot create a second test.
+      s.screen = "notice"; s.notice = "🧪 Test reminder sent to your private chat. Its Done button never changes household duties.";
+      await this.storage.put(`menu:${s.id}`, s);
+      try { await this.sendTest(s.owner, model); }
+      catch { s.notice = "Could not confirm test delivery. Open the bot privately and press Start, then try Test Reminder again. Check your private chat first to avoid duplicate tests."; }
+    } else if (action === "toggle") {
+      if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
+      s.pending = { type: "enabled", revision: model.revision, enabled: !model.enabled };
+      s.preview = model.enabled ? "Pause automatic reminders now? Dates and Done buttons stay unchanged." :
+        "Resume reminders now? The next check sends only the current turn if it has not been delivered. No backlog is sent.";
+      s.screen = "confirm";
+    } else if (action === "swap") { s.first = undefined; s.screen = "swap"; }
+    else if (action === "pick") {
+      if (s.screen !== "swap") throw new UserError("Open Swap Turns first.");
+      const index = Number(arg), first = nextIndex(model, this.now());
+      if (index < first || index >= first + 8) throw new UserError("Choose a displayed upcoming turn.");
+      await this.engine.runtime.assertFuture(model, [index]);
+      if (s.first == null) s.first = index;
+      else {
+        await this.engine.runtime.swap(model, s.first, index);
+        const a = assignment(model, s.first), b = assignment(model, index);
+        s.pending = { type: "swap", revision: model.revision, a: a.index, b: b.index };
+        s.preview = `Confirm swap?\n${a.dueDate}: ${a.room} → ${b.room}\n${b.dueDate}: ${b.room} → ${a.room}\n\nOnly these two turns change.`;
+        s.screen = "confirm";
+      }
+    } else if (action === "rooms" || action === "settings") {
+      s.draft = await this.engine.runtime.draft(model); s.draftRevision = model.revision; s.screen = action;
+    } else if (action === "roomlist" || action === "settinglist") { if (!s.draft) throw new UserError("Open settings again."); s.screen = action === "roomlist" ? "rooms" : "settings"; s.input = undefined; }
+    else if (action === "room") {
+      if (s.screen !== "rooms" || !s.draft?.rooms[+arg]) throw new UserError("Choose a displayed room.");
+      s.roomIndex = +arg; s.screen = "room";
+    } else if (["up", "down", "remove", "rename"].includes(action)) {
+      if (s.screen !== "room" || !s.draft?.rooms[s.roomIndex]) throw new UserError("Choose a room first.");
+      const i = s.roomIndex;
+      if (action === "rename") return this.ask(s, "rename", "Reply with the new room name (1–80 characters).");
+      if (action === "remove") {
+        if (s.draft.rooms.length <= 1) throw new UserError("Keep at least one room.");
+        s.draft.rooms.splice(i, 1); s.screen = "rooms";
+        s.error = "Room removed from the DRAFT only. Preview and confirm to apply it.";
+      } else {
+        const j = i + (action === "up" ? -1 : 1);
+        if (j >= 0 && j < s.draft.rooms.length) { [s.draft.rooms[i], s.draft.rooms[j]] = [s.draft.rooms[j], s.draft.rooms[i]]; s.roomIndex = j; }
+      }
+    } else if (action === "add") {
+      if (s.screen !== "rooms" || s.draft.rooms.length >= 12) throw new UserError("Use at most 12 rooms.");
+      await this.ask(s, "add", "Reply with the new room name (1–80 characters).");
+    } else if (["weekday", "target"].includes(action)) {
+      if (s.screen !== "settings") throw new UserError("Open Settings first."); s.screen = action;
+    } else if (action === "day") {
+      if (s.screen !== "weekday" || !/^[0-6]$/.test(arg)) throw new UserError("Choose a weekday.");
+      const day = dateNumber(s.draft.startDate), weekday = new Date(day * 86400000).getUTCDay();
+      s.draft.startDate = dateString(day + ((+arg - weekday + 7) % 7)); s.screen = "settings";
+    } else if (["time", "date", "frequency"].includes(action)) {
+      if (s.screen !== "settings") throw new UserError("Open Settings first.");
+      await this.ask(s, action, { time: "Reply with the reminder time: HH:MM (24-hour Warsaw time).", date: "Reply with the future start date: YYYY-MM-DD. Its weekday becomes the reminder weekday.", frequency: "Reply with the number of weeks between turns (1–12)." }[action]);
+    } else if (action === "chat") {
+      if (s.screen !== "target" || !s.targets?.[+arg]) throw new UserError("Choose a registered chat.");
+      const target = s.targets[+arg];
+      const chats = await this.storage.get("discoveredChats") ?? [];
+      if (!chats.some(c => c.id === target.id)) throw new UserError("Register that chat again with /setup.");
+      s.draft.chatId = target.id; s.screen = "settings";
+    } else if (action === "preview") {
+      if (!["rooms", "settings"].includes(s.screen) || !s.draft) throw new UserError("Open Rooms or Settings first.");
+      if (model.revision !== s.draftRevision) throw new UserError("Another admin changed the rotation. Open a fresh menu.");
+      await this.engine.runtime.migrate(model, s.draft);
+      const removed = model.versions.at(-1).rooms.filter(r => !s.draft.rooms.some(n => n.id === r.id));
+      const swaps = Object.keys(model.overrides).filter(i => +i >= s.draft.baseIndex).length;
+      s.pending = { type: "migration", revision: model.revision, draft: structuredClone(s.draft) };
+      s.preview = `Confirm future schedule change?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Europe/Warsaw\nEvery ${s.draft.weeks} week(s)\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => r.name).join(" → ")}\n\n${removed.length ? `Removed from future rotation: ${removed.map(r => r.name).join(", ")}\n` : ""}${swaps ? `${swaps} future swapped assignments will be cleared.\n` : ""}Current and historical duties stay unchanged. The current turn lasts until this new start. This replaces any pending future schedule.`;
+      s.screen = "confirm";
+    } else if (action === "changes") s.screen = "changes";
+    else if (action === "undo") {
+      if (s.screen !== "changes" || !s.undoIds?.[+arg]) throw new UserError("Choose a displayed swap.");
+      const key = s.undoIds[+arg], entry = await this.storage.get(key);
+      await this.validateUndo(model, entry, key);
+      s.pending = { type: "undo", revision: model.revision, key };
+      s.preview = `Reverse this swap?\n${entry.description}\nBoth turns must still be upcoming and unchanged.`; s.screen = "confirm";
+    } else if (action === "confirm") {
+      if (s.screen !== "confirm" || !s.pending) throw new UserError("There is no pending change.");
+      if (s.pending.revision !== model.revision) throw new UserError("The rotation changed after this preview. Open a fresh menu.");
+      let next = structuredClone(model), audit, extra = {};
+      const p = s.pending;
+      if (p.type === "enabled") {
+        if (p.enabled) validateVersion(model.versions.at(-1));
+        next.enabled = p.enabled; audit = { type: "enabled", description: p.enabled ? "Resumed reminders" : "Paused reminders" };
+      } else if (p.type === "swap") {
+        const before = [assignment(model, p.a), assignment(model, p.b)];
+        next = await this.engine.runtime.swap(model, p.a, p.b);
+        audit = { type: "swap", indexes: [p.a, p.b], before, after: [assignment(next, p.a), assignment(next, p.b)], description: `Swapped ${before[0].dueDate} (${before[0].room}) and ${before[1].dueDate} (${before[1].room})` };
+      } else if (p.type === "undo") {
+        const entry = await this.storage.get(p.key);
+        await this.validateUndo(model, entry, p.key);
+        next = await this.engine.runtime.swap(model, ...entry.indexes);
+        extra[`undone:${p.key}`] = { actor: s.owner, at: this.now().toISOString() };
+        audit = { type: "undo", description: `Reversed: ${entry.description}`, original: p.key };
+      } else if (p.type === "migration") {
+        next = await this.engine.runtime.migrate(model, p.draft);
+        audit = { type: "migration", description: `Future schedule revised from ${p.draft.startDate} ${timeText(p.draft)}`, previousVersions: model.versions, previousOverrides: model.overrides, nextVersions: next.versions };
+      } else throw new UserError("Unknown change. Open a fresh menu.");
+      next.revision++;
+      s.screen = "notice"; s.notice = `✅ ${audit.description}.`; s.pending = s.draft = undefined;
+      // One atomic Durable Object storage write: state, audit and consumed confirmation.
+      await this.storage.put({ "runtime:v1": next, [`audit:${this.id()}`]: { ...audit, actor: s.owner, at: this.now().toISOString(), revision: next.revision }, [`menu:${s.id}`]: s, ...extra });
+    } else throw new UserError("This button is no longer available. Open /admin again.");
+  }
+
+  async validateUndo(model, entry, key) {
+    if (!entry || entry.type !== "swap" || await this.storage.get(`undone:${key}`)) throw new UserError("This swap cannot be reversed again.");
+    await this.engine.runtime.assertFuture(model, entry.indexes);
+    if (entry.after.some(t => { const a = assignment(model, t.index); return a.roomId !== t.roomId || a.version !== t.version; })) throw new UserError("Assignments changed after that swap. Make a new swap instead.");
+  }
+
+  async ask(s, input, prompt) {
+    s.screen = "input"; s.input = input; s.prompt = prompt;
+    await this.storage.put(`input:${s.chatId}:${s.owner}`, s.id);
+  }
+
+  async input(message) {
+    if (!this.isAdmin(message.from) || !await this.allowedChat(message.chat, message.from)) return false;
+    const id = await this.storage.get(`input:${message.chat.id}:${message.from.id}`);
+    if (!id) return false;
+    const s = await this.storage.get(`menu:${id}`);
+    if (!s || s.owner !== String(message.from.id) || s.screen !== "input" || this.now().getTime() > s.expires) return false;
+    const cancelling = /^\/cancel(?:@boiko_n8n_test_bot)?\s*$/i.test(message.text ?? "");
+    if (!s.private && message.reply_to_message?.message_id !== s.messageId && !cancelling) return false;
+    const dedup = `inputmsg:${message.chat.id}:${message.message_id}`;
+    if (await this.storage.get(dedup)) return true;
+    const text = message.text?.trim();
+    if (!text) return false;
+    s.rev++; s.error = undefined;
+    try {
+      if (cancelling) { s.screen = "admin"; s.input = s.draft = undefined; }
+      else if (["rename", "add"].includes(s.input)) {
+        if (text.length > 80 || /[\r\n\u0000-\u001f]/.test(text)) throw new UserError("Use a single line with 1–80 characters.");
+        if (s.input === "rename") s.draft.rooms[s.roomIndex].name = text;
+        else s.draft.rooms.push({ id: this.id().slice(0, 16), name: text });
+        s.screen = "rooms";
+      } else if (s.input === "time") {
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(text)) throw new UserError("Use HH:MM, for example 10:00.");
+        [s.draft.hour, s.draft.minute] = text.split(":").map(Number); s.screen = "settings";
+      } else if (s.input === "date") { dateNumber(text); s.draft.startDate = text; s.screen = "settings"; }
+      else if (s.input === "frequency") {
+        if (!/^(?:[1-9]|1[0-2])$/.test(text)) throw new UserError("Enter a whole number from 1 to 12.");
+        s.draft.weeks = Number(text); s.screen = "settings";
+      }
+    } catch (error) {
+      if (!(error instanceof UserError) && error.message !== "Invalid start date") throw error;
+      s.error = error.message === "Invalid start date" ? "Use a real date in YYYY-MM-DD format." : error.message;
+    }
+    await this.storage.put({ [dedup]: true, [`menu:${id}`]: s });
+    await this.render(s);
+    return true;
+  }
+
+  async sendTest(actor, model) {
+    if (!this.ids.has(actor)) throw new UserError("UNAUTHORIZED");
+    const turn = assignment(model, nextIndex(model, this.now()));
+    const id = this.id();
+    const record = { ...turn, testId: id, chatId: actor, actor, status: "uncertain" };
+    await this.storage.put(`test:${id}`, record);
+    // Prefix is the only visible test-specific wrapper; renderer and Done behavior are shared.
+    const content = reminderContent(record, `testdone:${id}`);
+    const result = await this.api("sendMessage", { chat_id: actor, ...content, text: `🧪 TEST — private preview\n\n${content.text}` });
+    if (!Number.isSafeInteger(result?.message_id)) throw new UserError("TELEGRAM_DELIVERY_UNKNOWN");
+    await this.storage.put(`test:${id}`, { ...record, status: "sent", messageId: result.message_id });
+  }
+  async testCallback(query, id) {
+    const record = await this.storage.get(`test:${id}`);
+    if (!record || !this.isAdmin(query.from) || record.actor !== String(query.from.id) ||
+        query.message?.chat?.type !== "private" || String(query.message.chat.id) !== record.actor ||
+        (record.messageId && query.message.message_id !== record.messageId)) {
+      await this.engine.answer(query, "This test belongs to its administrator's private chat."); return { status: "ignored" };
+    }
+    await this.engine.answer(query, "Test completed. Household duties are unchanged.");
+    if (!record.completed) {
+      record.completed = { userId: record.actor, name: cleanName(query.from.first_name), at: this.now().toISOString() };
+      record.messageId = query.message.message_id; record.status = "sent";
+      await this.storage.put({ [`test:${id}`]: record, [`testdirty:${id}`]: id });
+    }
+    await this.editTest(record);
+    return { status: "test_completed" };
+  }
+  async editTest(record) {
+    if (!record?.completed || !record.messageId || record.chatId !== record.actor || !this.ids.has(record.actor)) return;
+    const content = reminderContent(record);
+    await this.api("editMessageText", { chat_id: record.actor, message_id: record.messageId, ...content, text: `🧪 TEST — private preview\n\n${content.text}` });
+    await this.storage.delete(`testdirty:${record.testId}`);
+  }
+  async repairTests() {
+    for (const [, id] of await this.storage.list({ prefix: "testdirty:", limit: 10 })) {
+      try { await this.editTest(await this.storage.get(`test:${id}`)); } catch { console.error("TEST_EDIT_PENDING"); }
+    }
+  }
+}

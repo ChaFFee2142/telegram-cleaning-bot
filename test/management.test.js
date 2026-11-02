@@ -1,0 +1,351 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { rotation } from "../src/config.js";
+import { ManagedEngine } from "../src/managed-engine.js";
+import { ManagementMenu, parseAdminIds } from "../src/menu.js";
+import { assignment, current, warsawInstant } from "../src/runtime.js";
+import { reminderContent } from "../src/schedule.js";
+import { RotationStore } from "../src/worker.js";
+
+class Storage {
+  data = new Map();
+  async get(k) { return structuredClone(this.data.get(k)); }
+  async put(k, v) { for (const [key, value] of typeof k === "string" ? [[k, v]] : Object.entries(k)) this.data.set(key, structuredClone(value)); }
+  async delete(k) { return this.data.delete(k); }
+  async list({ prefix, limit = Infinity }) { return new Map([...this.data].filter(([k]) => k.startsWith(prefix)).slice(0, limit).map(([k, v]) => [k, structuredClone(v)])); }
+}
+function setup(enabled = false) {
+  const storage = new Storage(), calls = [];
+  let counter = 0, messageId = 100, inputId = 200, time = new Date("2026-11-03T12:00:00Z");
+  const api = async (method, payload) => { calls.push({ method, payload }); return method === "sendMessage" ? { message_id: messageId++ } : true; };
+  const engine = new ManagedEngine(storage, rotation, "-100123", api, enabled, () => time, () => (++counter).toString(16).padStart(32, "0"));
+  // Session IDs use the leading half of UUIDs, so fixtures need uniqueness there too.
+  engine.uuid = () => (++counter).toString(16).padStart(16, "0") + "a".repeat(16);
+  const menu = new ManagementMenu(engine, "17,18");
+  const group = { id: -100123, type: "supergroup" }, privateChat = { id: 17, type: "private" };
+  async function open(admin = true, chat = group, actor = 17) {
+    await menu.open({ message_id: inputId++, chat, from: { id: actor } }, admin);
+    return [...storage.data.keys()].filter(k => k.startsWith("menu:")).at(-1).slice(5);
+  }
+  async function click(id, action, arg, actor = 17, rev) {
+    const s = await storage.get(`menu:${id}`);
+    const query = { id: `q${counter++}`, from: { id: actor, first_name: "Tester" }, message: { message_id: s.messageId,
+      chat: { id: Number(s.chatId), type: s.private ? "private" : "supergroup" } }, data: menu.button({ ...s, rev: rev ?? s.rev }, "", action, arg).callback_data };
+    await menu.callback(query);
+    return query;
+  }
+  return { storage, calls, api, engine, menu, group, privateChat, open, click,
+    setTime: t => { time = new Date(t); }, input: async (id, text, reply = true) => {
+      const s = await storage.get(`menu:${id}`);
+      return menu.input({ message_id: inputId++, from: { id: 17 }, chat: s.private ? privateChat : group, text,
+        ...(reply ? { reply_to_message: { message_id: s.messageId } } : {}) });
+    } };
+}
+
+test("admin IDs fail closed and usernames never grant privileges", async () => {
+  assert.deepEqual([...parseAdminIds("17, 18")], ["17", "18"]);
+  assert.equal(parseAdminIds("17,username").size, 0);
+  const f = setup();
+  assert.equal(f.menu.isAdmin({ id: 99, username: "admin" }), false);
+  assert.equal(f.menu.isAdmin({ id: 17, is_bot: true }), false);
+  await f.menu.open({ message_id: 1, chat: f.group, from: { id: 99 } }, true);
+  assert.equal(f.calls.length, 0);
+});
+
+test("group Menu → Admin is authorized per user and bound to its owner", async () => {
+  const f = setup();
+  const id = await f.open(false);
+  await f.click(id, "admin", undefined, 99);
+  assert.equal((await f.storage.get(`menu:${id}`)).screen, "menu");
+  await f.click(id, "admin");
+  assert.equal((await f.storage.get(`menu:${id}`)).owner, "17");
+  await f.click(id, "toggle", undefined, 18);
+  assert.equal((await f.storage.get(`menu:${id}`)).screen, "admin");
+  assert.equal(await f.storage.get("runtime:v1"), undefined);
+});
+
+test("admin menus refuse unrelated groups, expired screens and foreign messages", async () => {
+  const f = setup();
+  assert.equal((await f.menu.open({ message_id: 1, chat: { id: -999, type: "group" }, from: { id: 17 } }, true)).status, "ignored");
+  const id = await f.open();
+  const s = await f.storage.get(`menu:${id}`);
+  const result = await f.menu.callback({ id: "x", from: { id: 17 }, message: { message_id: s.messageId + 1, chat: f.group }, data: f.menu.button(s, "", "toggle").callback_data });
+  assert.equal(result.status, "ignored");
+  f.setTime("2026-11-03T13:00:00Z");
+  await f.click(id, "toggle");
+  assert.equal((await f.storage.get(`menu:${id}`)).screen, "admin");
+});
+
+test("test from group reuses production renderer, posts privately and isolates completions", async () => {
+  const f = setup();
+  const id = await f.open();
+  const before = await f.engine.runtime.read();
+  const oldRev = (await f.storage.get(`menu:${id}`)).rev;
+  await f.click(id, "test");
+  await f.click(id, "test", undefined, 17, oldRev);
+  const tests = [...(await f.storage.list({ prefix: "test:" })).values()];
+  assert.equal(tests.length, 1);
+  const record = tests[0];
+  const send = f.calls.find(c => c.method === "sendMessage" && c.payload.reply_markup?.inline_keyboard[0]?.[0]?.text === "✅ Done");
+  assert.equal(send.payload.chat_id, "17");
+  const production = reminderContent(record, `testdone:${record.testId}`);
+  assert.deepEqual({ ...send.payload, text: send.payload.text.replace("🧪 TEST — private preview\n\n", ""), chat_id: undefined }, { ...production, chat_id: undefined });
+  const query = { id: "done", from: { id: 17, first_name: "Tester" }, message: { message_id: record.messageId, chat: f.privateChat } };
+  await f.menu.testCallback(query, record.testId);
+  await f.menu.testCallback(query, record.testId);
+  assert.equal((await f.storage.list({ prefix: "turn:" })).size, 0);
+  assert.equal(await f.storage.get("config"), undefined);
+  assert.deepEqual(await f.engine.runtime.read(), before);
+  assert.match(f.calls.at(-1).payload.text, /✅ Done — Tester/);
+  assert.deepEqual(f.calls.at(-1).payload.reply_markup.inline_keyboard, []);
+  await f.click(id, "admin"); await f.click(id, "test");
+  assert.equal((await f.storage.list({ prefix: "test:" })).size, 2);
+});
+
+test("tests select next upcoming room, reject other users and cannot complete a live message", async () => {
+  const f = setup(true);
+  f.setTime("2026-11-09T09:00:00Z"); await f.engine.tick();
+  const live = await f.storage.get("turn:0");
+  await f.menu.sendTest("17", await f.engine.runtime.read());
+  const record = [...(await f.storage.list({ prefix: "test:" })).values()][0];
+  assert.equal(record.room, "Kristina & Nazar");
+  assert.equal((await f.menu.testCallback({ id: "x", from: { id: 18 }, message: { message_id: record.messageId, chat: f.privateChat } }, record.testId)).status, "ignored");
+  assert.equal((await f.menu.testCallback({ id: "x", from: { id: 17 }, message: { message_id: live.messageId, chat: f.group } }, record.testId)).status, "ignored");
+  await f.engine.callback({ id: "x", from: { id: 17 }, data: `testdone:${record.testId}`, message: { message_id: live.messageId, chat: f.group } });
+  assert.deepEqual(await f.storage.get("turn:0"), live);
+});
+
+test("test edit failures retry privately even while rotation is paused", async () => {
+  const f = setup();
+  await f.menu.sendTest("17", await f.engine.runtime.read());
+  const record = [...(await f.storage.list({ prefix: "test:" })).values()][0];
+  f.engine.telegram = async (method, body) => { if (method === "editMessageText") throw new Error("NETWORK"); return f.api(method, body); };
+  await assert.rejects(f.menu.testCallback({ id: "x", from: { id: 17 }, message: { message_id: record.messageId, chat: f.privateChat } }, record.testId));
+  f.engine.telegram = f.api; await f.menu.repairTests();
+  assert.equal((await f.storage.list({ prefix: "testdirty:" })).size, 0);
+  assert.equal(f.calls.at(-1).payload.chat_id, "17");
+});
+
+test("confirmed swap affects two assignments only, persists and reverses safely", async () => {
+  const f = setup(); const id = await f.open();
+  await f.click(id, "swap"); await f.click(id, "pick", 0); await f.click(id, "pick", 2);
+  assert.equal((await f.engine.runtime.read()).overrides[0], undefined);
+  const rev = (await f.storage.get(`menu:${id}`)).rev;
+  await f.click(id, "confirm"); await f.click(id, "confirm", undefined, 17, rev);
+  let model = await f.engine.runtime.read();
+  assert.equal(assignment(model, 0).room, "Keith"); assert.equal(assignment(model, 2).room, "Vladimir");
+  assert.equal(assignment(model, 1).room, "Kristina & Nazar"); assert.equal(assignment(model, 4).room, "Vladimir");
+  assert.equal((await f.storage.list({ prefix: "audit:" })).size, 1);
+  const restarted = new ManagedEngine(f.storage, rotation, "-100123", f.api, false, f.engine.now);
+  assert.match(await restarted.scheduleView(), /2026-11-09 10:00 — Keith/);
+  await f.click(id, "changes"); await f.click(id, "undo", 0); await f.click(id, "confirm");
+  model = await f.engine.runtime.read(); assert.equal(assignment(model, 0).room, "Vladimir");
+});
+
+test("cancel and stale or expired confirmations never apply swaps", async () => {
+  const f = setup(); const a = await f.open(), b = await f.open(true, f.group, 18);
+  await f.click(a, "swap"); await f.click(a, "pick", 0); await f.click(a, "pick", 1);
+  await f.click(b, "toggle", undefined, 18); await f.click(b, "confirm", undefined, 18);
+  await f.click(a, "confirm");
+  assert.equal(Object.keys((await f.engine.runtime.read()).overrides).length, 0);
+  await f.click(a, "swap"); await f.click(a, "pick", 0); await f.click(a, "pick", 2); await f.click(a, "cancel");
+  await f.click(a, "confirm");
+  assert.equal(Object.keys((await f.engine.runtime.read()).overrides).length, 0);
+});
+
+test("confirmation rechecks cutover and refuses current, past, or delivered turns", async () => {
+  const f = setup(); const id = await f.open();
+  f.setTime("2026-11-09T08:59:00Z");
+  // Fresh session just before cutover.
+  const fresh = await f.open();
+  await f.click(fresh, "swap"); await f.click(fresh, "pick", 0); await f.click(fresh, "pick", 1);
+  f.setTime("2026-11-09T09:00:00Z"); await f.click(fresh, "confirm");
+  assert.equal(Object.keys((await f.engine.runtime.read()).overrides).length, 0);
+  await f.storage.put("turn:2", { index: 2, status: "uncertain" });
+  await assert.rejects(f.engine.runtime.swap(await f.engine.runtime.read(), 1, 2), /delivery/);
+});
+
+test("pause/resume persists immediately and resumes only current missing turn", async () => {
+  const f = setup(false); const id = await f.open();
+  await f.click(id, "toggle"); await f.click(id, "confirm");
+  assert.equal((await f.engine.runtime.read()).enabled, true);
+  f.setTime("2026-11-09T09:00:00Z"); await f.engine.tick();
+  const second = await f.open(); await f.click(second, "toggle"); await f.click(second, "confirm");
+  assert.equal((await f.engine.tick()).status, "paused");
+  const record = await f.storage.get("turn:0");
+  await f.engine.callback({ id: "x", from: { id: 99, first_name: "Roommate" }, message: { message_id: record.messageId, chat: f.group }, data: `done:0:${record.nonce}` });
+  assert.ok((await f.storage.get("turn:0")).completed);
+  f.setTime("2026-11-25T12:00:00Z");
+  const third = await f.open(); await f.click(third, "toggle"); await f.click(third, "confirm");
+  assert.equal((await f.engine.tick()).turn.index, 2);
+  assert.equal(await f.storage.get("turn:1"), undefined);
+  assert.equal((await f.engine.tick()).status, "already_sent");
+});
+
+test("legacy assignments, completion and guard survive lazy runtime adoption", async () => {
+  const f = setup(true); f.setTime("2026-11-09T09:00:00Z"); await f.engine.tick();
+  const old = await f.storage.get("turn:0"), signature = await f.storage.get("config");
+  const id = await f.open(); await f.click(id, "rooms"); await f.click(id, "room", 0); await f.click(id, "rename");
+  await f.input(id, "New occupants"); await f.click(id, "preview"); await f.click(id, "confirm");
+  const model = await f.engine.runtime.read();
+  assert.equal(model.versions.length, 2); assert.equal(model.versions[1].baseIndex, 1);
+  assert.equal(assignment(model, 1).room, "New occupants");
+  assert.equal(assignment(model, 1).roomId, "room1");
+  assert.deepEqual(await f.storage.get("turn:0"), old); assert.equal(await f.storage.get("config"), signature);
+  await f.engine.callback({ id: "x", from: { id: 99, first_name: "Roommate" }, message: { message_id: old.messageId, chat: f.group }, data: `done:0:${old.nonce}` });
+  assert.ok((await f.storage.get("turn:0")).completed);
+});
+
+test("add, reorder and remove rooms are drafts until a versioned confirmation", async () => {
+  const f = setup(); const id = await f.open();
+  await f.click(id, "rooms"); await f.click(id, "add"); await f.input(id, "Fifth room");
+  await f.click(id, "room", 4); await f.click(id, "up"); await f.click(id, "roomlist");
+  await f.click(id, "room", 0); await f.click(id, "remove");
+  assert.equal((await f.engine.runtime.read()).versions[0].rooms[0].name, "Vladimir");
+  await f.click(id, "preview"); assert.match((await f.storage.get(`menu:${id}`)).preview, /Removed from future rotation: Vladimir/);
+  await f.click(id, "confirm");
+  assert.deepEqual((await f.engine.runtime.read()).versions[0].rooms.map(r => r.name), ["Kristina & Nazar", "Keith", "Fifth room", "Roman"]);
+});
+
+test("settings preview clears future swaps explicitly and keeps historical records", async () => {
+  const f = setup(); let model = await f.engine.runtime.read(); model = await f.engine.runtime.swap(model, 0, 2);
+  await f.storage.put("runtime:v1", model);
+  const id = await f.open(); await f.click(id, "settings"); await f.click(id, "frequency"); await f.input(id, "2");
+  await f.click(id, "weekday"); await f.click(id, "day", 3); await f.click(id, "time"); await f.input(id, "11:30");
+  await f.click(id, "preview"); assert.match((await f.storage.get(`menu:${id}`)).preview, /2 future swapped assignments will be cleared/);
+  await f.click(id, "confirm"); model = await f.engine.runtime.read();
+  assert.equal(assignment(model, 0).dueDate, "2026-11-11"); assert.equal(assignment(model, 1).dueDate, "2026-11-25");
+  assert.equal(model.versions[0].hour, 11); assert.equal(Object.keys(model.overrides).length, 0);
+});
+
+test("group text input requires a reply to that menu and validates settings", async () => {
+  const f = setup(); const id = await f.open(); await f.click(id, "settings"); await f.click(id, "time");
+  assert.equal(await f.input(id, "12:30", false), false);
+  assert.equal((await f.storage.get(`menu:${id}`)).screen, "input");
+  await f.input(id, "25:99"); assert.match((await f.storage.get(`menu:${id}`)).error, /HH:MM/);
+  await f.input(id, "12:30"); assert.equal((await f.storage.get(`menu:${id}`)).draft.hour, 12);
+  await f.click(id, "preview"); await f.click(id, "cancel");
+  assert.equal(await f.storage.get("runtime:v1"), undefined);
+});
+
+test("target changes affect future delivery; old callbacks remain bound to old chat", async () => {
+  const f = setup(true); f.setTime("2026-11-09T09:00:00Z"); await f.engine.tick();
+  const original = await f.storage.get("turn:0");
+  await f.storage.put("discoveredChats", [{ id: "-200", title: "New home", type: "group" }]);
+  const id = await f.open(true, f.privateChat); await f.click(id, "settings"); await f.click(id, "target"); await f.click(id, "chat", 0);
+  await f.click(id, "preview"); await f.click(id, "confirm");
+  f.setTime("2026-11-16T09:00:00Z"); await f.engine.tick();
+  assert.equal((await f.storage.get("turn:1")).chatId, "-200");
+  assert.deepEqual(await f.storage.get("turn:0"), original);
+});
+
+test("calendar handles DST gap/fold and multiweek boundary exactly once", async () => {
+  assert.equal(new Date(warsawInstant("2027-03-28", 2, 30)).toISOString(), "2027-03-28T01:30:00.000Z");
+  assert.equal(new Date(warsawInstant("2026-10-25", 2, 30)).toISOString(), "2026-10-25T00:30:00.000Z");
+  const f = setup(); const model = await f.engine.runtime.read();
+  model.versions[0].startDate = "2027-03-28"; model.versions[0].hour = 2; model.versions[0].minute = 30; model.versions[0].weeks = 2;
+  assert.equal(current(model, new Date("2027-03-28T01:29:59Z")), null);
+  assert.equal(current(model, new Date("2027-03-28T01:30:00Z")).index, 0);
+  assert.equal(current(model, new Date("2027-04-11T00:30:00Z")).index, 1);
+});
+
+test("no historical resend when a new start is delayed; current turn spans the gap", async () => {
+  const f = setup(true); f.setTime("2026-11-09T09:00:00Z"); await f.engine.tick();
+  const model = await f.engine.runtime.read(), draft = await f.engine.runtime.draft(model);
+  draft.startDate = "2026-12-01";
+  const next = await f.engine.runtime.migrate(model, draft); await f.storage.put("runtime:v1", next);
+  f.setTime("2026-11-25T12:00:00Z"); assert.equal((await f.engine.tick()).status, "already_sent");
+  f.setTime("2026-12-01T09:00:00Z"); assert.equal((await f.engine.tick()).turn.index, 1);
+});
+
+test("serialized concurrent confirmations apply once and reject stale admin drafts", async () => {
+  const f = setup(); const id = await f.open(); await f.click(id, "toggle");
+  const s = await f.storage.get(`menu:${id}`);
+  const store = new RotationStore({ storage: f.storage }, { CHAT_ID: "-100123", ADMIN_USER_IDS: "17,18", BOT_ENABLED: "false" });
+  store.engine = f.engine;
+  const payload = { callback_query: { id: "q", data: f.menu.button(s, "", "confirm").callback_data,
+    from: { id: 17 }, message: { message_id: s.messageId, chat: f.group } } };
+  const request = () => new Request("https://internal/telegram", { method: "POST", body: JSON.stringify({ payload }) });
+  const results = await Promise.all([store.fetch(request()), store.fetch(request())]);
+  assert.ok(results.every(r => r.ok)); assert.equal((await f.storage.list({ prefix: "audit:" })).size, 1);
+  assert.equal((await f.engine.runtime.read()).revision, 1);
+  for (const call of f.calls) for (const row of call.payload.reply_markup?.inline_keyboard ?? []) for (const button of row) assert.ok(Buffer.byteLength(button.callback_data) <= 64);
+});
+
+test("failed atomic confirmation stays retryable without claiming success", async () => {
+  const f = setup(); const id = await f.open(); await f.click(id, "toggle");
+  const pending = await f.storage.get(`menu:${id}`);
+  const originalPut = f.storage.put.bind(f.storage);
+  f.storage.put = async (key, value) => {
+    if (typeof key === "object" && key["runtime:v1"]) throw new Error("Simulated storage failure");
+    return originalPut(key, value);
+  };
+  await assert.rejects(f.click(id, "confirm"), /storage failure/);
+  assert.equal(await f.storage.get("runtime:v1"), undefined);
+  assert.deepEqual(await f.storage.get(`menu:${id}`), pending);
+  f.storage.put = originalPut; await f.click(id, "confirm");
+  assert.equal((await f.engine.runtime.read()).enabled, true);
+});
+
+test("failed confirmation edit does not reapply a saved mutation", async () => {
+  const f = setup(); const id = await f.open(); await f.click(id, "toggle");
+  const revision = (await f.storage.get(`menu:${id}`)).rev;
+  f.engine.telegram = async (method, body) => { if (method === "editMessageText") throw new Error("NETWORK"); return f.api(method, body); };
+  await assert.rejects(f.click(id, "confirm"));
+  assert.equal((await f.engine.runtime.read()).revision, 1);
+  f.engine.telegram = f.api; await f.click(id, "confirm", undefined, 17, revision);
+  assert.equal((await f.engine.runtime.read()).revision, 1);
+  assert.equal((await f.storage.list({ prefix: "audit:" })).size, 1);
+});
+
+test("migration cannot move a handover earlier or overwrite future delivery", async () => {
+  const f = setup(); const model = await f.engine.runtime.read(), draft = await f.engine.runtime.draft(model);
+  draft.hour = 9;
+  await assert.rejects(f.engine.runtime.migrate(model, draft), /at or after/);
+  draft.hour = 10;
+  await f.storage.put("turn:3", { index: 3, status: "sent", messageId: 999 });
+  await assert.rejects(f.engine.runtime.migrate(model, draft), /future turn/);
+  assert.equal(await f.storage.get("runtime:v1"), undefined);
+});
+
+test("undo leaves the original audit immutable and rejects changed assignments", async () => {
+  const f = setup(); const id = await f.open();
+  await f.click(id, "swap"); await f.click(id, "pick", 0); await f.click(id, "pick", 2); await f.click(id, "confirm");
+  const [key, entry] = [...await f.storage.list({ prefix: "audit:" })][0];
+  await f.click(id, "changes"); await f.click(id, "undo", 0); await f.click(id, "confirm");
+  assert.deepEqual(await f.storage.get(key), entry);
+  await assert.rejects(f.menu.validateUndo(await f.engine.runtime.read(), entry, key), /cannot be reversed/);
+});
+
+test("two admin confirmations in the same queue cannot overwrite each other", async () => {
+  const f = setup(); const a = await f.open(), b = await f.open(true, f.group, 18);
+  for (const [id, actor] of [[a, 17], [b, 18]]) {
+    await f.click(id, "swap", undefined, actor); await f.click(id, "pick", 0, actor); await f.click(id, "pick", 1, actor);
+  }
+  const store = new RotationStore({ storage: f.storage }, { ADMIN_USER_IDS: "17,18", BOT_ENABLED: "false", CHAT_ID: "-100123" });
+  store.engine = f.engine;
+  const requests = [];
+  for (const [id, actor] of [[a, 17], [b, 18]]) {
+    const s = await f.storage.get(`menu:${id}`);
+    requests.push(new Request("https://internal/telegram", { method: "POST", body: JSON.stringify({ payload: { callback_query: {
+      id: `confirm${actor}`, from: { id: actor }, message: { chat: f.group, message_id: s.messageId }, data: f.menu.button(s, "", "confirm").callback_data,
+    } } }) }));
+  }
+  const responses = await Promise.all(requests.map(r => store.fetch(r)));
+  assert.ok(responses.every(r => r.ok));
+  assert.equal((await f.engine.runtime.read()).revision, 1);
+  assert.equal((await f.storage.list({ prefix: "audit:" })).size, 1);
+  assert.equal(assignment(await f.engine.runtime.read(), 0).room, "Kristina & Nazar");
+});
+
+test("DST repeated hour does not send twice and start-date changes need confirmation", async () => {
+  const f = setup(true), model = await f.engine.runtime.read();
+  model.versions[0].startDate = "2026-10-25"; model.versions[0].hour = 2; model.versions[0].minute = 30;
+  await f.storage.put("runtime:v1", model);
+  f.setTime("2026-10-25T00:30:00Z"); await f.engine.tick();
+  f.setTime("2026-10-25T01:30:00Z"); assert.equal((await f.engine.tick()).status, "already_sent");
+  const id = await f.open(); await f.click(id, "settings"); await f.click(id, "date"); await f.input(id, "2026-12-02");
+  assert.equal((await f.engine.runtime.read()).versions[0].startDate, "2026-10-25");
+  await f.click(id, "preview"); await f.click(id, "confirm");
+  assert.equal((await f.engine.runtime.read()).versions.at(-1).startDate, "2026-12-02");
+});

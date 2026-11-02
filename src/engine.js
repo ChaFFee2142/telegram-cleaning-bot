@@ -1,4 +1,4 @@
-import { currentTurn, messageText, scheduleText, validateConfig } from "./schedule.js";
+import { currentTurn, reminderContent, scheduleText, turnAt, validateConfig } from "./schedule.js";
 
 export class RotationEngine {
   constructor(storage, config, chatId, telegram, now = () => new Date(), uuid = () => crypto.randomUUID()) {
@@ -15,6 +15,7 @@ export class RotationEngine {
   }
 
   async tick() {
+    if (await this.isPaused()) return { status: "paused" };
     await this.bindConfig();
     // Failed edits are safe to replay, unlike sends. Limit work per invocation.
     const dirty = await this.storage.list({ prefix: "dirty:", limit: 10 });
@@ -23,7 +24,7 @@ export class RotationEngine {
       try { await this.edit(await this.storage.get(`turn:${index}`)); }
       catch { failedEdits++; }
     }
-    const turn = currentTurn(this.config, this.now());
+    const turn = await this.currentAssignment();
     if (!turn) return { status: "not_started", failedEdits };
     let record = await this.storage.get(`turn:${turn.index}`);
     if (record?.status === "uncertain") throw new Error(`DELIVERY_UNKNOWN_TURN_${turn.index}`);
@@ -33,7 +34,7 @@ export class RotationEngine {
     }
     if (record?.retryAt > this.now().getTime()) throw new Error("TELEGRAM_RETRY_LATER");
     record = {
-      ...turn, chatId: String(this.chatId), nonce: this.uuid().replaceAll("-", ""),
+      ...turn, chatId: String(turn.chatId ?? this.chatId), nonce: this.uuid().replaceAll("-", ""),
       status: "uncertain", attemptedAt: this.now().toISOString(),
     };
     // Persist intent BEFORE the external side effect. A crash cannot cause an automatic resend.
@@ -41,10 +42,7 @@ export class RotationEngine {
     let message;
     try {
       message = await this.telegram("sendMessage", {
-        chat_id: record.chatId, text: messageText(record),
-        reply_markup: { inline_keyboard: [[{
-          text: "✅ Done", callback_data: `done:${turn.index}:${record.nonce}`,
-        }]] },
+        chat_id: record.chatId, ...reminderContent(record, `done:${turn.index}:${record.nonce}`),
       });
     } catch (error) {
       if (error.definitive) {
@@ -60,18 +58,19 @@ export class RotationEngine {
     return { status: "sent", turn };
   }
 
+  async isPaused() { return !!await this.storage.get("remindersPaused"); }
+
+  async currentAssignment() {
+    const turn = currentTurn(this.config, this.now());
+    return turn ? turnAt(this.config, turn.index, await this.storage.get("overrides") ?? {}) : null;
+  }
+
   async postSchedule(message, enabled) {
     if (!this.chatId || String(message.chat?.id) !== String(this.chatId) ||
         !Number.isSafeInteger(message.message_id) || message.from?.is_bot) return { status: "ignored" };
-    const key = `schedule:${message.message_id}`;
+    const key = `schedule:${this.chatId}:${message.message_id}`;
     if (await this.storage.get(key)) return { status: "already_handled" };
-    // Show the saved rotation after activation, even if a later config edit was rejected.
-    const saved = await this.storage.get("config");
-    const config = saved ? JSON.parse(saved) : this.config;
-    const now = this.now();
-    const turn = currentTurn(config, now);
-    const record = turn ? await this.storage.get(`turn:${turn.index}`) : null;
-    const text = scheduleText(config, now, record?.completed, enabled);
+    const text = await this.scheduleView(enabled);
     // Telegram can redeliver a command. Persist intent before posting the response.
     await this.storage.put(key, true);
     try {
@@ -90,6 +89,21 @@ export class RotationEngine {
       return { status: "delivery_unknown" };
     }
     return { status: "schedule_posted" };
+  }
+
+  async savedConfig() {
+    const saved = await this.storage.get("config");
+    return saved ? JSON.parse(saved) : this.config;
+  }
+
+  async scheduleView(enabled) {
+    const config = await this.savedConfig();
+    const now = this.now();
+    const turn = currentTurn(config, now);
+    const record = turn ? await this.storage.get(`turn:${turn.index}`) : null;
+    return scheduleText(config, now, record?.completed,
+      enabled && !await this.storage.get("remindersPaused"),
+      await this.storage.get("overrides") ?? {}, record?.room);
   }
 
   async answer(query, text) {
@@ -130,18 +144,20 @@ export class RotationEngine {
   async edit(record) {
     if (!record?.completed || !record.messageId) return;
     await this.telegram("editMessageText", {
-      chat_id: record.chatId, message_id: record.messageId, text: messageText(record),
-      reply_markup: { inline_keyboard: [] },
+      chat_id: record.chatId, message_id: record.messageId, ...reminderContent(record),
     });
     await this.storage.delete(`dirty:${record.index}`);
   }
 
   async status() {
-    const turn = currentTurn(this.config, this.now());
+    const baseTurn = currentTurn(this.config, this.now());
+    const overrides = await this.storage.get("overrides") ?? {};
+    const turn = baseTurn ? turnAt(this.config, baseTurn.index, overrides) : null;
     const recent = await this.storage.list({ prefix: "turn:" });
     const records = [...recent.values()].sort((a, b) => b.index - a.index);
     return {
       schedule: this.config, currentTurn: turn,
+      remindersPaused: !!await this.storage.get("remindersPaused"), overrides,
       currentRecord: turn ? await this.storage.get(`turn:${turn.index}`) ?? null : null,
       // Don't lose old unknown deliveries when a new week starts.
       uncertain: records.filter(r => r.status === "uncertain"),

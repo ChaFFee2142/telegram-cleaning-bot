@@ -40,12 +40,34 @@ export function currentTurn(config, now = new Date()) {
 }
 
 export function messageText(record) {
-  const opening = `🧹 Weekly cleaning duty\n\n🏠 ${record.room}\nWeek starting ${record.dueDate}\n\nPlease clean the shared areas, then tap ✅ Done.`;
+  const heading = record.frequencyWeeks && record.frequencyWeeks !== 1 ? "Cleaning duty" : "Weekly cleaning duty";
+  const opening = `🧹 ${heading}\n\n🏠 ${record.room}\nWeek starting ${record.dueDate}\n\nPlease clean the shared areas, then tap ✅ Done.`;
   if (!record.completed) return opening;
   return `${opening}\n\n✅ Done — ${record.completed.name}\nRecorded: ${record.completed.at}`;
 }
 
-export function scheduleText(config, now, completed, enabled) {
+// One renderer for both production and private tests, including completed edits.
+export function reminderContent(record, callbackData) {
+  return {
+    text: messageText(record),
+    reply_markup: { inline_keyboard: record.completed ? [] : [[{ text: "✅ Done", callback_data: callbackData }]] },
+  };
+}
+
+export function turnAt(config, index, overrides = {}) {
+  return {
+    index, room: overrides[index] ?? config.rooms[index % 4],
+    dueDate: new Date((dateNumber(config.startDate) + index * 7) * DAY).toISOString().slice(0, 10),
+  };
+}
+
+export function indexForDate(config, date) {
+  const index = (dateNumber(date) - dateNumber(config.startDate)) / 7;
+  if (!Number.isSafeInteger(index) || index < 0 || index > 99999999) throw new Error("INVALID_WEEK");
+  return index;
+}
+
+export function scheduleText(config, now, completed, enabled, overrides = {}, currentRoom) {
   const current = currentTurn(config, now);
   const formatDate = index => new Intl.DateTimeFormat("en-GB", {
     timeZone: "UTC", day: "numeric", month: "short", year: "numeric",
@@ -54,7 +76,7 @@ export function scheduleText(config, now, completed, enabled) {
   const lines = ["🧹 Cleaning schedule", `Changes every Monday at ${time} (${config.timeZone}).`];
   if (!enabled) lines.push("⏸ Automatic reminders are paused.");
   if (current) {
-    lines.push("", `🏠 Current: ${current.room}`, `${formatDate(current.index)} → ${formatDate(current.index + 1)}`,
+    lines.push("", `🏠 Current: ${currentRoom ?? turnAt(config, current.index, overrides).room}`, `${formatDate(current.index)} → ${formatDate(current.index + 1)}`,
       completed ? "✅ Done" : "⏳ Not marked done", "", "Upcoming turns:");
   } else {
     lines.push("", `Rotation starts ${formatDate(0)} at ${time}.`, "", "Upcoming turns:");
@@ -62,8 +84,8 @@ export function scheduleText(config, now, completed, enabled) {
   const first = current ? current.index + 1 : 0;
   const count = current ? 3 : 4;
   for (let index = first; index < first + count; index++) {
-    lines.push(`${formatDate(index)} — ${config.rooms[index % 4]}`);
+    lines.push(`${formatDate(index)} — ${turnAt(config, index, overrides).room}`);
   }
-  lines.push("", "Then the four-room rotation repeats.");
+  lines.push("", "The base four-room rotation repeats; approved swaps apply only to their dates.");
   return lines.join("\n");
 }
