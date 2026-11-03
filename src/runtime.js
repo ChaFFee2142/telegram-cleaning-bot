@@ -3,6 +3,8 @@ import { UserError } from "./user-error.js";
 const DAY = 86400000;
 // Backward-compatible read: existing stored versions keep their weeks field untouched.
 export const intervalDays = version => version.intervalDays ?? version.weeks * 7;
+// The selected destination is immediate; saved message records retain their original chat.
+export const deliveryTarget = model => model.versions.at(-1).chatId;
 export const dateString = day => new Date(day * DAY).toISOString().slice(0, 10);
 const localFormatter = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Warsaw", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 function localWall(ms) {
@@ -43,7 +45,7 @@ export function current(model, now) {
   let index = v.baseIndex + Math.max(0, offset);
   if (v.endIndex != null) index = Math.min(index, v.endIndex);
   if (assignment(model, index).dueAt > time) index--;
-  return index < v.baseIndex ? null : assignment(model, index);
+  return index < v.baseIndex ? null : { ...assignment(model, index), chatId: deliveryTarget(model) };
 }
 
 export function nextIndex(model, now) { return (current(model, now)?.index ?? -1) + 1; }

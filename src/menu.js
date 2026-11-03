@@ -1,4 +1,4 @@
-import { assignment, current, nextIndex, dateString, intervalDays, validateVersion } from "./runtime.js";
+import { assignment, current, nextIndex, dateString, intervalDays, validateVersion, deliveryTarget } from "./runtime.js";
 import { dateNumber, reminderContent } from "./schedule.js";
 import { UserError } from "./user-error.js";
 
@@ -29,8 +29,7 @@ export class ManagementMenu {
     if (!chat) return false;
     if (chat.type === "private" && String(chat.id) === String(from?.id) && this.isAdmin(from)) return true;
     const model = await this.engine.runtime.read();
-    const turn = current(model, this.now()) ?? assignment(model, 0);
-    return String(chat.id) === turn.chatId;
+    return String(chat.id) === deliveryTarget(model);
   }
   button(s, text, action, arg = "") {
     const data = `m:${s.id}:${s.rev}:${action}${arg === "" ? "" : `:${arg}`}`;
@@ -298,7 +297,7 @@ export class ManagementMenu {
       const swaps = Object.keys(model.overrides).filter(i => +i >= s.draft.baseIndex).length;
       s.pending = { type: "migration", reset: !!s.reset, revision: model.revision, draft: structuredClone(s.draft) };
       const nextDates = Array.from({ length: 4 }, (_, i) => assignment(proposed, s.draft.baseIndex + i).dueDate).join(", ");
-      s.preview = `Confirm schedule change?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Europe/Warsaw\nEvery ${intervalDays(s.draft)} calendar day(s)\nNext dates: ${nextDates}\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => r.name).join(" → ")}\n\n${removed.length ? `Removed from future rotation: ${removed.map(r => r.name).join(", ")}\n` : ""}${swaps ? `${swaps} future swapped assignments will be cleared.\n` : ""}Existing turn records stay unchanged. This replaces any pending future schedule.${current(proposed, this.now())?.version === proposed.versions.at(-1).id ? " The new first turn is already due. If reminders are enabled, the next automatic check will send it; otherwise it waits until you resume." : " The current turn lasts until this new start."}`;
+      s.preview = `Confirm schedule change?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Europe/Warsaw\nEvery ${intervalDays(s.draft)} calendar day(s)\nNext dates: ${nextDates}\nTarget (new sends, immediately): ${s.draft.chatId}\nAlready-sent reminders stay in their original chat.\nOrder: ${s.draft.rooms.map(r => r.name).join(" → ")}\n\n${removed.length ? `Removed from future rotation: ${removed.map(r => r.name).join(", ")}\n` : ""}${swaps ? `${swaps} future swapped assignments will be cleared.\n` : ""}Existing turn records stay unchanged. This replaces any pending future schedule.${current(proposed, this.now())?.version === proposed.versions.at(-1).id ? " The new first turn is already due. If reminders are enabled, the next automatic check will send it; otherwise it waits until you resume." : " The current turn lasts until this new start."}`;
       if (s.reset) s.preview = `Start a fresh rotation?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Warsaw\nEvery ${intervalDays(s.draft)} days\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => r.name).join(" → ")}\nDates: ${nextDates}\n\nReminders will PAUSE. The new rotation supersedes the current duty at the selected start and clears future swaps. Existing messages and completion history are retained. Resume when ready; a new reminder may be sent even if the old duty was already delivered.`;
       s.screen = "confirm";
     } else if (action === "changes") s.screen = "changes";

@@ -65,7 +65,7 @@ The preview explicitly lists removed rooms and the number of future swapped assi
 
 No GitHub or Cloudflare cron changes are needed: both already check regularly, while the persisted calendar decides whether a reminder is due. Changing the interval never sends past turns or rewrites completions.
 
-To change the target group, add the bot there and have an authorized admin send `/setup@boiko_n8n_test_bot` in that group. Select the discovered chat under **Settings → Target chat**, preview and confirm. The new target applies from the future schedule version; old Done buttons still update the old chat. Private-chat targets remain available for initial testing. For this one-time setup, secret `CHAT_ID` is the bootstrap value; after adoption, the confirmed runtime target is authoritative.
+To change the target group, add the bot there and have an authorized admin send `/setup@boiko_n8n_test_bot` in that group. Select the discovered chat under **Settings → Target chat**, preview and confirm. After confirmation, the latest selected target applies immediately to new automatic sends and group commands, independently of the schedule start date. Already-sent reminders are not reposted or moved; old Done buttons still update the old chat. If you intentionally need a new current reminder in the group, use Start fresh and confirm its preview, then Resume. Private-chat targets remain available for initial testing. For this one-time setup, secret `CHAT_ID` is the bootstrap value; after adoption, the confirmed runtime target is authoritative.
 
 ### Pause and resume
 

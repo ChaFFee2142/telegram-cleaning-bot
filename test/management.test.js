@@ -588,3 +588,32 @@ test("an unsent current duty uses the reassigned room on its normal scheduled se
   await f.engine.tick();
   assert.equal((await f.storage.get("turn:0")).room, "Roman");
 });
+
+
+test("a pending future target applies to today's unsent reminder and group commands immediately", async () => {
+  const f = setup(true); f.setTime("2026-11-09T12:00:00Z");
+  await f.storage.put("discoveredChats", [{ id: "-200", title: "Home", type: "group" }]);
+  const id = await f.open(true, f.privateChat); await f.click(id, "settings"); await f.click(id, "target"); await f.click(id, "chat", 0);
+  assert.equal((await f.engine.currentAssignment()).chatId, "-100123");
+  await f.click(id, "preview"); await f.click(id, "confirm");
+  assert.equal((await f.engine.currentAssignment()).dueDate, "2026-11-09");
+  assert.equal((await f.engine.currentAssignment()).chatId, "-200");
+  await f.engine.tick();
+  assert.equal((await f.storage.get("turn:0")).chatId, "-200");
+  assert.equal(await f.menu.allowedChat({ id: -200, type: "group" }, { id: 99 }), true);
+  assert.equal(await f.menu.allowedChat(f.group, { id: 99 }), false);
+  assert.equal((await f.engine.postSchedule({ message_id: 900, chat: { id: -200 }, from: { id: 99 } })).status, "schedule_posted");
+});
+
+test("existing saved future targets take effect without moving or resending delivered reminders", async () => {
+  const f = setup(true); f.setTime("2026-11-09T12:00:00Z"); await f.engine.tick();
+  const original = await f.storage.get("turn:0");
+  const model = await f.engine.runtime.read(), draft = await f.engine.runtime.draft(model);
+  draft.chatId = "-200";
+  await f.storage.put("runtime:v1", await f.engine.runtime.migrate(model, draft));
+  assert.equal((await f.engine.currentAssignment()).chatId, "-200");
+  assert.equal((await f.engine.tick()).status, "already_sent");
+  assert.deepEqual(await f.storage.get("turn:0"), original);
+  assert.match(await f.engine.scheduleView(), /previous chat/);
+  assert.equal(f.calls.filter(c => c.method === "sendMessage").length, 1);
+});

@@ -1,5 +1,5 @@
 import { RotationEngine } from "./engine.js";
-import { RuntimeRotation, assignment, current, nextIndex } from "./runtime.js";
+import { RuntimeRotation, assignment, current, nextIndex, deliveryTarget } from "./runtime.js";
 
 export class ManagedEngine extends RotationEngine {
   constructor(storage, config, chatId, telegram, enabled, now, uuid) {
@@ -15,9 +15,10 @@ export class ManagedEngine extends RotationEngine {
   async scheduleView() {
     const model = await this.runtime.read();
     const turn = current(model, this.now());
-    const lines = ["🧹 Cleaning schedule", model.enabled ? "▶️ Reminders enabled" : "⏸ Automatic reminders are paused"];
+    const lines = ["🧹 Cleaning schedule", model.enabled ? "▶️ Reminders enabled" : "⏸ Automatic reminders are paused", `Reminder destination: ${deliveryTarget(model)}`];
     if (turn) {
       const record = await this.storage.get(`turn:${turn.index}`);
+      if (record?.messageId && record.chatId !== deliveryTarget(model)) lines.push("The current reminder was already sent to the previous chat; new reminders use the selected destination.");
       lines.push("", `🏠 Current: ${record?.room ?? turn.room}`, `From ${turn.dueDate}`, record?.completed ? "✅ Done" : "⏳ Not marked done");
     } else lines.push("", "The rotation has not started yet.");
     lines.push("", "Upcoming turns:");
@@ -32,7 +33,7 @@ export class ManagedEngine extends RotationEngine {
   }
   async postSchedule(message) {
     const model = await this.runtime.read();
-    const target = current(model, this.now())?.chatId ?? assignment(model, 0).chatId;
+    const target = deliveryTarget(model);
     // Retain duplicate prevention in the original handler, but scope it to the actual destination.
     const originalChat = this.chatId;
     this.chatId = target;
