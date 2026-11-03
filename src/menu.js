@@ -1,3 +1,4 @@
+import { colorMap, roomLabel } from "./room-colors.js";
 import { assignment, current, nextIndex, dateString, intervalDays, validateVersion, deliveryTarget } from "./runtime.js";
 import { dateNumber, reminderContent } from "./schedule.js";
 import { UserError } from "./user-error.js";
@@ -38,6 +39,7 @@ export class ManagementMenu {
   }
   async screen(s) {
     const model = await this.engine.runtime.read();
+    const label = room => roomLabel(s.draft ? { ...model, versions: [...model.versions, s.draft] } : model, room);
     const b = (text, action, arg) => this.button(s, text, action, arg);
     let text, rows = [];
     if (s.screen === "menu") {
@@ -45,7 +47,12 @@ export class ManagementMenu {
       rows = [[b("📅 Schedule", "schedule")], [b("✏️ Edit", "edit")], [b("🔧 Admin", "admin")]];
     } else if (s.screen === "edit") {
       text = "✏️ EDIT\nSet the current room directly, or swap duties between two turns.";
-      rows = [[b("🔄 Swap upcoming turns", "swap")], [b("🏠 Set current turn", "setcurrent"), b("🔄 Swap current turn", "currentroom")], [b("Back", "menu")]];
+      rows = [[b("🔄 Swap upcoming turns", "swap")], [b("🏠 Set current turn", "setcurrent"), b("🔄 Swap current turn", "currentroom")], [b("🎨 Swap colors", "colors")], [b("Back", "menu")]];
+    } else if (s.screen === "colors") {
+      s.colorRooms = [...new Map(model.versions.filter(v => v.endIndex == null || v.endIndex >= (current(model, this.now())?.index ?? 0)).flatMap(v => v.rooms).map(r => [r.id, r])).values()];
+      text = s.colorFirst == null ? "🎨 SWAP ROOM COLORS\nChoose the first room." : "🎨 SWAP ROOM COLORS\nChoose the other room. Duties stay unchanged.";
+      rows = s.colorRooms.map((r, i) => r.id === s.colorFirst ? null : [b(label(r), "pickcolor", i)]).filter(Boolean);
+      rows.push([b("Back", "edit"), b("Cancel", "cancel")]);
     } else if (s.screen === "admin") {
       text = `🧹 Cleaning Management\n${model.enabled ? "▶️ Reminders enabled" : "⏸ Reminders paused"}`;
       rows = [[b("📅 Schedule", "schedule"), b("🧪 Test Reminder", "test")],
@@ -61,18 +68,18 @@ export class ManagementMenu {
       if (!turn) throw new UserError("The rotation has not started yet.");
       s.currentIndex = turn.index; s.currentRevision = model.revision;
       s.currentRooms = [];
-      text = `🏠 SWAP CURRENT DUTY\n${turn.room} — ${turn.dueDate}\nChoose an upcoming turn to exchange with.`;
+      text = `🏠 SWAP CURRENT DUTY\n${label(turn)} — ${turn.dueDate}\nChoose an upcoming turn to exchange with.`;
       for (let i = turn.index + 1; i <= turn.index + 8; i++) {
         const other = assignment(model, i);
         if (other.version === turn.version && other.roomId !== turn.roomId) {
           s.currentRooms.push(other);
-          rows.push([b(`${other.dueDate} — ${other.room}`, "assigncurrent", s.currentRooms.length - 1)]);
+          rows.push([b(`${other.dueDate} — ${label(other)}`, "assigncurrent", s.currentRooms.length - 1)]);
         }
       }
       if (s.setCurrent) {
-        text = `🏠 SET CURRENT DUTY\n${turn.room} — ${turn.dueDate}\nChoose a room. Upcoming turns stay unchanged.`;
+        text = `🏠 SET CURRENT DUTY\n${label(turn)} — ${turn.dueDate}\nChoose a room. Upcoming turns stay unchanged.`;
         s.currentRooms = model.versions.find(v => v.id === turn.version).rooms.filter(r => r.id !== turn.roomId).map(r => ({ roomId: r.id, room: r.name }));
-        rows = s.currentRooms.map((r, i) => [b(r.room, "assigncurrent", i)]);
+        rows = s.currentRooms.map((r, i) => [b(label(r), "assigncurrent", i)]);
       }
       rows.push([b("Back", s.household ? "edit" : "admin"), b("Cancel", "cancel")]);
     } else if (s.screen === "swap") {
@@ -80,20 +87,20 @@ export class ManagementMenu {
       text = s.first == null ? "🔄 Select the first upcoming turn." : "🔄 Select the other turn.";
       for (let i = first; i < first + 8; i++) {
         const t = assignment(model, i);
-        if (i !== s.first) rows.push([b(`${t.dueDate} — ${t.room}`, "pick", i)]);
+        if (i !== s.first) rows.push([b(`${t.dueDate} — ${label(t)}`, "pick", i)]);
       }
       rows.push([b("Back", s.household ? "edit" : "admin"), b("Cancel", "cancel")]);
     } else if (s.screen === "confirm") {
       text = s.preview;
       rows = [[b("✅ Confirm", "confirm"), b("Cancel", "cancel")]];
     } else if (s.screen === "rooms") {
-      text = "👥 Future rotation\n" + s.draft.rooms.map((r, i) => `${i + 1}. ${r.name}`).join("\n") +
+      text = "👥 Future rotation\n" + s.draft.rooms.map((r, i) => `${i + 1}. ${label(r)}`).join("\n") +
         `\n\nChanges start ${s.draft.startDate} at ${timeText(s.draft)}. Existing turns stay unchanged.`;
-      rows = s.draft.rooms.map((r, i) => [b(r.name, "room", i)]);
+      rows = s.draft.rooms.map((r, i) => [b(label(r), "room", i)]);
       rows.push([b("➕ Add room", "add")], [b("Preview changes", "preview")], [b("Back", "admin"), b("Cancel", "cancel")]);
     } else if (s.screen === "room") {
       const i = s.roomIndex, room = s.draft.rooms[i];
-      text = `👥 ${room.name}\nPosition ${i + 1} of ${s.draft.rooms.length}`;
+      text = `👥 ${label(room)}\nPosition ${i + 1} of ${s.draft.rooms.length}`;
       rows = [[b("✏️ Rename", "rename")], [b("↑ Move up", "up"), b("↓ Move down", "down")],
         [b("Remove room", "remove")], [b("Back", "roomlist"), b("Cancel", "cancel")]];
     } else if (s.screen === "settings") {
@@ -167,7 +174,7 @@ export class ManagementMenu {
     const [, id, revision, action, arg] = match;
     const s = await this.storage.get(`menu:${id}`);
     const publicAction = ["menu", "schedule"].includes(action);
-    const householdAction = ["edit", "swap", "pick", "setcurrent", "currentroom", "assigncurrent", "cancel"].includes(action) || (action === "confirm" && ["swap", "currentroom"].includes(s?.pending?.type));
+    const householdAction = ["edit", "colors", "pickcolor", "swap", "pick", "setcurrent", "currentroom", "assigncurrent", "cancel"].includes(action) || (action === "confirm" && ["swap", "currentroom", "colors"].includes(s?.pending?.type));
     if (!s || !query.from || !query.message || String(query.message.chat?.id) !== s.chatId ||
         (s.messageId && s.messageId !== query.message.message_id) || query.from?.is_bot) {
       await this.engine.answer(query, "This menu is not available. Send /menu again."); return { status: "ignored" };
@@ -196,12 +203,26 @@ export class ManagementMenu {
   }
 
   async act(s, action, arg, model, query) {
-    const back = () => { s.screen = s.household ? "edit" : "admin"; s.pending = s.draft = s.input = s.first = undefined; s.reset = false; };
+    const label = room => roomLabel(s.draft ? { ...model, versions: [...model.versions, s.draft] } : model, room);
+    const back = () => { s.screen = s.household ? "edit" : "admin"; s.pending = s.draft = s.input = s.first = undefined; s.reset = false; s.colorFirst = undefined; };
     if (action === "menu") { back(); s.owner = null; s.screen = "menu"; }
     else if (action === "admin") { s.household = false; back(); }
     else if (action === "edit") { s.household = true; back(); }
     else if (action === "cancel") back();
     else if (action === "schedule") s.screen = "schedule";
+    else if (action === "colors") { s.colorFirst = undefined; s.screen = "colors"; }
+    else if (action === "pickcolor") {
+      if (s.screen !== "colors" || !s.colorRooms?.[+arg]) throw new UserError("Choose a displayed room.");
+      const room = s.colorRooms[+arg];
+      if (s.colorFirst == null) s.colorFirst = room.id;
+      else {
+        const first = s.colorRooms.find(r => r.id === s.colorFirst);
+        if (!first || first.id === room.id) throw new UserError("Choose two different rooms.");
+        s.pending = { type: "colors", revision: model.revision, a: first.id, b: room.id };
+        s.preview = `Swap colors?\n${label(first)} ↔ ${label(room)}\n\nRoom names, duties, dates and completion stay unchanged.`;
+        s.screen = "confirm";
+      }
+    }
     else if (action === "test") {
       if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
       // Consume the button before the external send; duplicates cannot create a second test.
@@ -223,8 +244,8 @@ export class ManagementMenu {
       if (record?.status === "uncertain") throw new UserError("Resolve the uncertain reminder delivery before changing its room.");
       s.pending = { type: "currentroom", setOnly: !!s.setCurrent, revision: model.revision, index: turn.index, otherIndex: room.index, roomId: room.roomId,
         completionRevision: record?.completionRevision ?? 0, completion: JSON.stringify(record?.completed ?? null) };
-      s.preview = `Swap current duty?\nNow: ${turn.room} → ${room.room}\n${room.dueDate}: ${room.room} → ${turn.room}\nStart: ${turn.dueDate}\nOnly these two turns change. The existing reminder will be edited.${record?.completed ? " Its Done status will be cleared, with the previous completion retained in history." : ""}`;
-      if (s.setCurrent) s.preview = `Set current duty?\n${turn.room} → ${room.room}\nStart: ${turn.dueDate}\nOnly this turn changes. Upcoming turns stay unchanged. The original reminder will be updated.${record?.completed ? " Its Done status will be cleared; the previous completion stays in history." : ""}`;
+      s.preview = `Swap current duty?\nNow: ${label(turn)} → ${label(room)}\n${room.dueDate}: ${label(room)} → ${label(turn)}\nStart: ${turn.dueDate}\nOnly these two turns change. The existing reminder will be edited.${record?.completed ? " Its Done status will be cleared, with the previous completion retained in history." : ""}`;
+      if (s.setCurrent) s.preview = `Set current duty?\n${label(turn)} → ${label(room)}\nStart: ${turn.dueDate}\nOnly this turn changes. Upcoming turns stay unchanged. The original reminder will be updated.${record?.completed ? " Its Done status will be cleared; the previous completion stays in history." : ""}`;
       s.screen = "confirm";
     } else if (action === "reopen") {
       if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
@@ -235,7 +256,7 @@ export class ManagementMenu {
       }
       if (!record?.completed || !record.messageId) throw new UserError("The current duty has no completed reminder to reopen.");
       s.pending = { type: "reopen", revision: model.revision, index: turn.index, completionRevision: record.completionRevision ?? 0 };
-      s.preview = `Reopen ${record.room}'s duty from ${record.dueDate}? This restores Done on the original reminder without changing the schedule.`;
+      s.preview = `Reopen ${label(record)}'s duty from ${record.dueDate}? This restores Done on the original reminder without changing the schedule.`;
       s.screen = "confirm";
     } else if (action === "reset") {
       if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
@@ -260,7 +281,7 @@ export class ManagementMenu {
         await this.engine.runtime.swap(model, s.first, index);
         const a = assignment(model, s.first), b = assignment(model, index);
         s.pending = { type: "swap", revision: model.revision, a: a.index, b: b.index };
-        s.preview = `Confirm swap?\n${a.dueDate}: ${a.room} → ${b.room}\n${b.dueDate}: ${b.room} → ${a.room}\n\nOnly these two turns change.`;
+        s.preview = `Confirm swap?\n${a.dueDate}: ${label(a)} → ${label(b)}\n${b.dueDate}: ${label(b)} → ${label(a)}\n\nOnly these two turns change.`;
         s.screen = "confirm";
       }
     } else if (action === "rooms" || action === "settings") {
@@ -316,8 +337,8 @@ export class ManagementMenu {
       const swaps = Object.keys(model.overrides).filter(i => +i >= s.draft.baseIndex).length;
       s.pending = { type: "migration", reset: !!s.reset, revision: model.revision, draft: structuredClone(s.draft) };
       const nextDates = Array.from({ length: 4 }, (_, i) => assignment(proposed, s.draft.baseIndex + i).dueDate).join(", ");
-      s.preview = `Confirm schedule change?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Europe/Warsaw\nEvery ${intervalDays(s.draft)} calendar day(s)\nNext dates: ${nextDates}\nTarget (new sends, immediately): ${s.draft.chatId}\nAlready-sent reminders stay in their original chat.\nOrder: ${s.draft.rooms.map(r => r.name).join(" → ")}\n\n${removed.length ? `Removed from future rotation: ${removed.map(r => r.name).join(", ")}\n` : ""}${swaps ? `${swaps} future swapped assignments will be cleared.\n` : ""}Existing turn records stay unchanged. This replaces any pending future schedule.${current(proposed, this.now())?.version === proposed.versions.at(-1).id ? " The new first turn is already due. If reminders are enabled, the next automatic check will send it; otherwise it waits until you resume." : " The current turn lasts until this new start."}`;
-      if (s.reset) s.preview = `Start a fresh rotation?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Warsaw\nEvery ${intervalDays(s.draft)} days\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => r.name).join(" → ")}\nDates: ${nextDates}\n\nReminders will PAUSE. The new rotation supersedes the current duty at the selected start and clears future swaps. Existing messages and completion history are retained. Resume when ready; a new reminder may be sent even if the old duty was already delivered.`;
+      s.preview = `Confirm schedule change?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Europe/Warsaw\nEvery ${intervalDays(s.draft)} calendar day(s)\nNext dates: ${nextDates}\nTarget (new sends, immediately): ${s.draft.chatId}\nAlready-sent reminders stay in their original chat.\nOrder: ${s.draft.rooms.map(r => label(r)).join(" → ")}\n\n${removed.length ? `Removed from future rotation: ${removed.map(r => label(r)).join(", ")}\n` : ""}${swaps ? `${swaps} future swapped assignments will be cleared.\n` : ""}Existing turn records stay unchanged. This replaces any pending future schedule.${current(proposed, this.now())?.version === proposed.versions.at(-1).id ? " The new first turn is already due. If reminders are enabled, the next automatic check will send it; otherwise it waits until you resume." : " The current turn lasts until this new start."}`;
+      if (s.reset) s.preview = `Start a fresh rotation?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Warsaw\nEvery ${intervalDays(s.draft)} days\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => label(r)).join(" → ")}\nDates: ${nextDates}\n\nReminders will PAUSE. The new rotation supersedes the current duty at the selected start and clears future swaps. Existing messages and completion history are retained. Resume when ready; a new reminder may be sent even if the old duty was already delivered.`;
       s.screen = "confirm";
     } else if (action === "changes") s.screen = "changes";
     else if (action === "undo") {
@@ -334,6 +355,16 @@ export class ManagementMenu {
       if (p.type === "enabled") {
         if (p.enabled) validateVersion(model.versions.at(-1));
         next.enabled = p.enabled; audit = { type: "enabled", description: p.enabled ? "Resumed reminders" : "Paused reminders" };
+      } else if (p.type === "colors") {
+        const rooms = model.versions.flatMap(v => v.rooms);
+        if (p.a === p.b || !rooms.some(r => r.id === p.a) || !rooms.some(r => r.id === p.b)) throw new UserError("Room list changed. Open a fresh menu.");
+        next.roomColors = colorMap(model);
+        const before = { [p.a]: next.roomColors[p.a], [p.b]: next.roomColors[p.b] };
+        [next.roomColors[p.a], next.roomColors[p.b]] = [next.roomColors[p.b], next.roomColors[p.a]];
+        audit = { type: "colors", description: "Swapped room colors", rooms: [p.a, p.b], before, after: { [p.a]: next.roomColors[p.a], [p.b]: next.roomColors[p.b] } };
+        const turn = current(model, this.now());
+        const record = turn && await this.storage.get(`turn:${turn.index}`);
+        if (record?.messageId) extra[`dirty:${turn.index}`] = turn.index;
       } else if (p.type === "swap") {
         const before = [assignment(model, p.a), assignment(model, p.b)];
         next = await this.engine.runtime.swap(model, p.a, p.b);
@@ -357,7 +388,7 @@ export class ManagementMenu {
         if ((record?.completionRevision ?? 0) !== p.completionRevision || JSON.stringify(record?.completed ?? null) !== p.completion) throw new UserError("Completion changed after preview. Open a fresh menu.");
         next.overrides[p.index] = room.id;
         if (!p.setOnly) next.overrides[p.otherIndex] = turn.roomId;
-        audit = { type: "currentroom", description: p.setOnly ? `Set current duty: ${turn.room} → ${room.name}` : `Swapped current duty (${turn.room}) with ${other.dueDate} (${room.name})`, before: turn, otherBefore: other, previousRecord: record ? structuredClone(record) : null, roomId: room.id };
+        audit = { type: "currentroom", description: p.setOnly ? `Set current duty: ${label(turn)} → ${label(room)}` : `Swapped current duty (${label(turn)}) with ${other.dueDate} (${label(room)})`, before: turn, otherBefore: other, previousRecord: record ? structuredClone(record) : null, roomId: room.id };
         if (record) {
           record.roomId = room.id; record.room = room.name; delete record.completed;
           record.completionRevision = (record.completionRevision ?? 0) + 1;
@@ -380,6 +411,12 @@ export class ManagementMenu {
       s.screen = "notice"; s.notice = `✅ ${audit.description}.`; s.pending = s.draft = undefined;
       // One atomic Durable Object storage write: state, audit and consumed confirmation.
       await this.storage.put({ "runtime:v1": next, [`audit:${this.id()}`]: { ...audit, actor: s.owner, at: this.now().toISOString(), revision: next.revision }, [`menu:${s.id}`]: s, ...extra });
+      if (p.type === "colors") {
+        const turn = current(next, this.now());
+        const record = turn && await this.storage.get(`turn:${turn.index}`);
+        try { if (record?.messageId) await this.engine.edit(record); }
+        catch { s.notice += " Reminder color update pending; it will retry when reminders run."; }
+      }
       if (p.type === "reopen" || (p.type === "currentroom" && extra[`turn:${p.index}`]?.messageId)) {
         try { await this.engine.edit(extra[`turn:${p.index}`]); }
         catch { s.notice += " Message update pending; use Reopen current duty again to retry the edit."; }

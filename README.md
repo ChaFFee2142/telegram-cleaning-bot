@@ -339,3 +339,9 @@ Use **Menu → Edit → Swap current turn → choose an upcoming turn → Confir
 Public schedules show current/upcoming rooms, completion and From/To ranges (To is the next handover time). Destination, pause status and technical notes are omitted. Reminder status remains in the main and admin menus. Admin access is restricted to numeric ADMIN_USER_IDS; group membership only grants the household swapping actions, not destination, pause, reset, room-management or private-test controls.
 
 **Menu → Edit → Set current turn** changes only the active duty to the selected room, leaving every upcoming assignment unchanged. **Swap current turn** exchanges the current room with a selected upcoming duty. Both are available to household members, require confirmation, and preserve the previous assignment/completion in the audit. Set reopens a completed duty for the new room.
+
+### Room colors
+
+The shared `ROOM_COLORS` array in `src/room-colors.js` contains 🔴 🟠 🟡 🟢 🔵 🟣 🟤 ⚫ ⚪. Existing rooms initially receive colors in their saved order. Stable room IDs retain their colors through renames, reordering and duty swaps. Added rooms receive an unused color when available (colors repeat beyond nine room identities).
+
+Anyone in the household group can use **Menu → Edit → Swap colors → select two rooms → Confirm**. Colors change in schedules, room editors, Set/Swap choices, previews and new reminders. The current delivered reminder is refreshed, preserving its Done status. Historical messages and private tests are not bulk-edited. Color changes are persisted and audited, and stale confirmations are rejected. No duties or dates change.

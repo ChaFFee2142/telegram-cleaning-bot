@@ -1,3 +1,4 @@
+import { ROOM_COLORS, colorMap, roomLabel } from "../src/room-colors.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { rotation } from "../src/config.js";
@@ -237,7 +238,7 @@ test("add, reorder and remove rooms are drafts until a versioned confirmation", 
   await f.click(id, "room", 4); await f.click(id, "up"); await f.click(id, "roomlist");
   await f.click(id, "room", 0); await f.click(id, "remove");
   assert.equal((await f.engine.runtime.read()).versions[0].rooms[0].name, "Vladimir");
-  await f.click(id, "preview"); assert.match((await f.storage.get(`menu:${id}`)).preview, /Removed from future rotation: Vladimir/);
+  await f.click(id, "preview"); assert.match((await f.storage.get(`menu:${id}`)).preview, /Removed from future rotation: 🔴 Vladimir/);
   await f.click(id, "confirm");
   assert.deepEqual((await f.engine.runtime.read()).versions[0].rooms.map(r => r.name), ["Kristina & Nazar", "Keith", "Fifth room", "Roman"]);
 });
@@ -563,7 +564,7 @@ test("current reassignment edits a completed reminder while paused and preserves
   assert.equal(audit.previousRecord.room, "Vladimir"); assert.ok(audit.previousRecord.completed);
   assert.equal((await f.engine.callback({ id: "stale", data: oldButton, from: { id: 17 }, message: { message_id: old.messageId, chat: f.group } })).status, "ignored");
   assert.equal(f.calls.filter(c => c.method === "sendMessage" && c.payload.reply_markup?.inline_keyboard[0]?.[0]?.text === "✅ Done").length, 1);
-  assert.match(await f.engine.scheduleView(), /Current: Keith/);
+  assert.match(await f.engine.scheduleView(), /Current: 🟡 Keith/);
 });
 
 test("current room confirmation rejects cutover, new completion and uncertain delivery", async () => {
@@ -678,4 +679,50 @@ test("household Set fixes a duplicate without exchanging any upcoming turn", asy
   const updated = await f.storage.get("turn:0"); assert.equal(updated.room, "Vladimir"); assert.equal(updated.completed, undefined); assert.equal(updated.messageId, record.messageId);
   assert.equal((await f.storage.list({ prefix: "audit:" })).size, 1);
   assert.ok([...(await f.storage.list({ prefix: "audit:" })).values()][0].previousRecord.completed);
+});
+
+
+test("colors have stable room identities through names, order, and schedule migrations", async () => {
+  const f = setup(); const model = await f.engine.runtime.read();
+  assert.equal(ROOM_COLORS.length, 9);
+  assert.deepEqual([0,1,2,3].map(i => assignment(model, i).color), ["🔴", "🟠", "🟡", "🟢"]);
+  assert.equal(await f.storage.get("runtime:v1"), undefined);
+  const draft = await f.engine.runtime.draft(model);
+  draft.rooms.reverse(); draft.rooms[0].name = "Renamed Roman";
+  const changed = await f.engine.runtime.migrate(model, draft);
+  assert.equal(assignment(changed, 0).color, "🟢");
+  assert.equal(assignment(changed, 0).room, "Renamed Roman");
+  assert.equal(roomLabel(changed, draft.rooms[0]), "🟢 Renamed Roman");
+});
+
+test("household color swap is confirmed, persistent, and does not change duties or completion", async () => {
+  const f = setup(true); f.setTime("2026-11-09T12:00:00Z"); await f.engine.tick();
+  const record = await f.storage.get("turn:0"); record.completed = { userId: "17", name: "Tester", at: f.engine.now().toISOString() }; await f.storage.put("turn:0", record);
+  const before = await f.engine.runtime.read();
+  const id = await f.open(false, f.group, 99); await f.click(id, "edit", undefined, 99); await f.click(id, "colors", undefined, 99);
+  await f.click(id, "pickcolor", 0, 99); await f.click(id, "pickcolor", 2, 99);
+  await f.click(id, "cancel", undefined, 99); assert.deepEqual(await f.engine.runtime.read(), before);
+  await f.click(id, "colors", undefined, 99); await f.click(id, "pickcolor", 0, 99); await f.click(id, "pickcolor", 2, 99);
+  await f.click(id, "confirm", undefined, 98); assert.deepEqual(await f.engine.runtime.read(), before);
+  const revision = (await f.storage.get("menu:" + id)).rev;
+  await f.click(id, "confirm", undefined, 99); await f.click(id, "confirm", undefined, 99, revision);
+  const after = await f.engine.runtime.read();
+  assert.equal(colorMap(after).room0, "🟡"); assert.equal(colorMap(after).room2, "🔴");
+  assert.deepEqual(after.versions, before.versions); assert.deepEqual(after.overrides, before.overrides);
+  assert.deepEqual(await f.storage.get("turn:0"), record);
+  assert.equal((await f.storage.list({ prefix: "audit:" })).size, 1);
+  assert.match(await f.engine.scheduleView(), /🟡 Vladimir/);
+  const edit = f.calls.filter(c => c.method === "editMessageText" && c.payload.message_id === record.messageId).at(-1);
+  assert.match(edit.payload.text, /🟡 Vladimir/); assert.match(edit.payload.text, /Done — Tester/);
+  const restarted = new ManagedEngine(f.storage, rotation, "-100123", f.api, false, f.engine.now);
+  assert.match(await restarted.scheduleView(), /🟡 Vladimir/);
+});
+
+test("stale color confirmations cannot overwrite another user's change", async () => {
+  const f = setup();
+  const ids = [await f.open(false, f.group, 99), await f.open(false, f.group, 98)];
+  for (let i=0;i<2;i++) { await f.click(ids[i], "edit", undefined, 99-i); await f.click(ids[i], "colors", undefined, 99-i); await f.click(ids[i], "pickcolor", 0, 99-i); await f.click(ids[i], "pickcolor", i+1, 99-i); }
+  await f.click(ids[0], "confirm", undefined, 99); const before = await f.engine.runtime.read();
+  await f.click(ids[1], "confirm", undefined, 98);
+  assert.deepEqual(await f.engine.runtime.read(), before);
 });

@@ -48,7 +48,7 @@ export function dutyRange(record) {
 
 export function messageText(record) {
   const heading = record.frequencyWeeks && record.frequencyWeeks !== 1 ? "Cleaning duty" : "Weekly cleaning duty";
-  const opening = `🧹 ${heading}\n\n🏠 ${record.room}\n${dutyRange(record)}\n\nPlease clean the shared areas, then tap ✅ Done.`;
+  const opening = `🧹 ${heading}\n\n${record.color ?? "🏠"} ${record.room}\n${dutyRange(record)}\n\nPlease clean the shared areas, then tap ✅ Done.`;
   if (!record.completed) return opening;
   return `${opening}\n\n✅ Done — ${record.completed.name}\nRecorded: ${record.completed.at}`;
 }

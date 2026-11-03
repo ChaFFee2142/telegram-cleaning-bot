@@ -1,3 +1,4 @@
+import { roomColor, roomLabel } from "./room-colors.js";
 import { dutyRange } from "./schedule.js";
 import { RotationEngine } from "./engine.js";
 import { RuntimeRotation, assignment, current, nextIndex, deliveryTarget } from "./runtime.js";
@@ -13,20 +14,24 @@ export class ManagedEngine extends RotationEngine {
   }
   async isPaused() { return !(await this.runtime.read()).enabled; }
   async currentAssignment() { return current(await this.runtime.read(), this.now()); }
+  async edit(record) {
+    if (!record) return;
+    return super.edit({ ...record, color: roomColor(await this.runtime.read(), record) });
+  }
   async scheduleView() {
     const model = await this.runtime.read();
     const turn = current(model, this.now());
     const lines = ["🧹 CLEANING SCHEDULE"];
     if (turn) {
       const record = await this.storage.get(`turn:${turn.index}`);
-      lines.push("", `🏠 Current: ${record?.room ?? turn.room}`, dutyRange(turn), record?.completed ? "✅ Done" : "⏳ Not marked done");
+      lines.push("", `🏠 Current: ${roomLabel(model, { ...turn, room: record?.room ?? turn.room })}`, dutyRange(turn), record?.completed ? "✅ Done" : "⏳ Not marked done");
     } else lines.push("", "The rotation has not started yet.");
     lines.push("", "Upcoming turns:");
     const first = nextIndex(model, this.now());
     for (let index = first; index < first + 4; index++) {
       const t = assignment(model, index);
       const v = model.versions.find(v => v.id === t.version);
-      lines.push("", `🏠 ${t.room}`, dutyRange(t));
+      lines.push("", roomLabel(model, t), dutyRange(t));
     }
     return lines.join("\n");
   }

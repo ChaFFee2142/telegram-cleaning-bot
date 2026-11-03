@@ -1,3 +1,4 @@
+import { colorMap, roomColor } from "./room-colors.js";
 import { dateNumber } from "./schedule.js";
 import { UserError } from "./user-error.js";
 const DAY = 86400000;
@@ -36,7 +37,7 @@ export function assignment(model, index) {
   const following = model.versions.find(n => n.baseIndex === index + 1);
   const endDate = following?.startDate ?? dateString(dateNumber(dueDate) + intervalDays(v));
   const endAt = warsawInstant(endDate, following?.hour ?? v.hour, following?.minute ?? v.minute);
-  return { index, roomId, room: room.name, dueDate, endDate, endAt, chatId: v.chatId, version: v.id, frequencyWeeks: intervalDays(v) / 7,
+  return { index, roomId, room: room.name, color: roomColor(model, room), dueDate, endDate, endAt, chatId: v.chatId, version: v.id, frequencyWeeks: intervalDays(v) / 7,
     dueAt: warsawInstant(dueDate, v.hour, v.minute) };
 }
 
@@ -135,6 +136,7 @@ export class RuntimeRotation {
       if (record.index >= index) throw new UserError("A future turn already has a delivery record; resolve it before changing settings.");
     }
     const copy = structuredClone(model);
+    copy.roomColors = colorMap(model);
     if (reset) copy.enabled = false;
     copy.versions = copy.versions.filter(v => v.baseIndex < index);
     if (copy.versions.length) copy.versions.at(-1).endIndex = index - 1;

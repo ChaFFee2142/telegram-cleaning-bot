@@ -13,7 +13,7 @@ export function telegramClient(token, fetcher = fetch) {
       const escape = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
       const text = payload.text.split("\n").map((line, i) => {
         const safe = escape(line);
-        return line && (i === 0 || /^(🏠|📅 From:|\s*To:|Upcoming turns:)/u.test(line)) ? `<b>${safe}</b>` : safe;
+        return line && (i === 0 || /^(🔴|🟠|🟡|🟢|🔵|🟣|🟤|⚫|⚪|🏠|📅 From:|\s*To:|Upcoming turns:)/u.test(line)) ? `<b>${safe}</b>` : safe;
       }).join("\n");
       payload = { ...payload, text, parse_mode: "HTML" };
     }
