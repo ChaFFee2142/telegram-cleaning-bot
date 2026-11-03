@@ -250,7 +250,7 @@ test("settings preview clears future swaps explicitly and keeps historical recor
   await f.click(id, "weekday"); await f.click(id, "day", 3); await f.click(id, "time"); await f.input(id, "11:30");
   await f.click(id, "preview"); assert.match((await f.storage.get(`menu:${id}`)).preview, /2 future swapped assignments will be cleared/);
   await f.click(id, "confirm"); model = await f.engine.runtime.read();
-  assert.equal(assignment(model, 0).dueDate, "2026-11-11"); assert.equal(assignment(model, 1).dueDate, "2026-11-25");
+  assert.equal(assignment(model, 0).dueDate, "2026-11-04"); assert.equal(assignment(model, 1).dueDate, "2026-11-18");
   assert.equal(model.versions[0].hour, 11); assert.equal(Object.keys(model.overrides).length, 0);
 });
 
@@ -951,4 +951,23 @@ test("quick dates refresh across local midnight and keep the date encoded in exi
   const s=await f.storage.get("menu:"+id);assert.equal(s.draft.startDate,"2026-11-02");assert.equal(s.recentDates.at(-1),"2026-11-05");
   await f.click(id,"recentdate","2026-01-01");assert.equal((await f.storage.get("menu:"+id)).draft.startDate,"2026-11-02");
   await f.click(id,"refreshdates");assert.equal((await f.storage.get("menu:"+id)).recentDates.length,7);
+});
+
+
+test("weekday picker uses the current Warsaw Monday-Sunday week, not the draft date", async () => {
+  for (const [now, chosen, expected] of [
+    ["2026-11-05T12:00:00Z",1,"2026-11-02"],
+    ["2026-11-08T12:00:00Z",1,"2026-11-02"],
+    ["2026-11-02T12:00:00Z",1,"2026-11-02"],
+    ["2026-11-05T12:00:00Z",0,"2026-11-08"],
+    ["2026-11-08T23:05:00Z",1,"2026-11-09"],
+    ["2027-01-01T12:00:00Z",1,"2026-12-28"],
+  ]) {
+    const f=setup();f.setTime(now);const id=await f.open();await f.click(id,"reset");await f.click(id,"date");await f.input(id,"2027-05-20");await f.click(id,"weekday");
+    const content=await f.menu.screen(await f.storage.get("menu:"+id));
+    assert.equal(content.reply_markup.inline_keyboard[0][0].text,"Monday");
+    await f.click(id,"day",chosen);
+    assert.equal((await f.storage.get("menu:"+id)).draft.startDate,expected);
+    assert.equal(await f.storage.get("runtime:v1"),undefined);
+  }
 });

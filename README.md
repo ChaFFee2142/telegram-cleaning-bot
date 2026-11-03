@@ -363,3 +363,5 @@ Fresh reset defaults now restore the original household order: Vladimir → Kris
 In **Admin → Start fresh → Starting room**, choose where the fresh cycle begins. Vladimir is the default when available; selecting Keith rotates the draft to Keith → Roman → Vladimir → Kristina & Nazar. Away rooms cannot be selected. The change stays in the draft until Preview → Confirm; Cancel leaves the live schedule untouched.
 
 Fresh reset includes seven quick-date buttons for the previous seven calendar days (yesterday back through seven days ago), labeled with weekday and date. They recalculate in Warsaw time whenever the settings screen renders; **Refresh dates** refreshes them explicitly. Selecting one only changes the draft; Preview and Confirm are still required. Existing period validation still applies.
+
+**Start weekday** selects that day in the current Warsaw calendar week, Monday through Sunday, independent of the existing draft date. Choosing Monday on Thursday or Sunday selects the preceding Monday; choosing Monday on Monday selects today. Sunday selects the end of the current week. The result remains a draft until confirmation.

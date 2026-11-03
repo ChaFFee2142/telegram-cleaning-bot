@@ -156,8 +156,8 @@ export class ManagementMenu {
         [b("Every 2 weeks", "period", 14), b("Every 4 weeks", "period", 28)],
         [b("Custom days…", "days")], [b("Back", "settinglist"), b("Cancel", "cancel")]];
     } else if (s.screen === "weekday") {
-      text = "Choose the first future handover weekday. The start date moves forward to that weekday. Later turns follow the selected days interval.";
-      rows = DAYS.map((name, i) => [b(name, "day", i)]);
+      text = "Choose a day in the current week (Monday–Sunday). Monday selects this week’s Monday. Later turns follow the selected days interval.";
+      rows = [1,2,3,4,5,6,0].map(i => [b(DAYS[i], "day", i)]);
       rows.push([b("Back", "settinglist"), b("Cancel", "cancel")]);
     } else if (s.screen === "target") {
       text = "Choose a registered target chat. To register a new group, add the bot and send /setup there from an authorized admin account.";
@@ -401,8 +401,10 @@ export class ManagementMenu {
       if (s.screen !== "settings") throw new UserError("Open Settings first."); s.screen = action;
     } else if (action === "day") {
       if (s.screen !== "weekday" || !/^[0-6]$/.test(arg)) throw new UserError("Choose a weekday.");
-      const day = dateNumber(s.draft.startDate), weekday = new Date(day * 86400000).getUTCDay();
-      s.draft.startDate = dateString(day + ((+arg - weekday + 7) % 7)); s.screen = "settings";
+      const today = new Intl.DateTimeFormat("en-CA", { timeZone:"Europe/Warsaw", year:"numeric", month:"2-digit", day:"2-digit" }).format(this.now());
+      const day = dateNumber(today), weekday = new Date(day * 86400000).getUTCDay();
+      const monday = day - ((weekday + 6) % 7);
+      s.draft.startDate = dateString(monday + ((+arg + 6) % 7)); s.screen = "settings";
     } else if (action === "recentdate" || action === "refreshdates") {
       if (!s.reset || s.screen !== "settings" || !s.draft) throw new UserError("Open Start fresh first.");
       if (action === "recentdate") {
