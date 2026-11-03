@@ -137,6 +137,7 @@ export class RuntimeRotation {
     }
     const copy = structuredClone(model);
     copy.roomColors = colorMap(model);
+    copy.colorPaletteVersion = 2;
     if (reset) copy.enabled = false;
     copy.versions = copy.versions.filter(v => v.baseIndex < index);
     if (copy.versions.length) copy.versions.at(-1).endIndex = index - 1;

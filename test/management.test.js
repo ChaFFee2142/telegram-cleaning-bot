@@ -685,7 +685,7 @@ test("household Set fixes a duplicate without exchanging any upcoming turn", asy
 test("colors have stable room identities through names, order, and schedule migrations", async () => {
   const f = setup(); const model = await f.engine.runtime.read();
   assert.equal(ROOM_COLORS.length, 9);
-  assert.deepEqual([0,1,2,3].map(i => assignment(model, i).color), ["🔴", "🟠", "🟡", "🟢"]);
+  assert.deepEqual([0,1,2,3].map(i => assignment(model, i).color), ["🔴", "🟣", "🟡", "🟢"]);
   assert.equal(await f.storage.get("runtime:v1"), undefined);
   const draft = await f.engine.runtime.draft(model);
   draft.rooms.reverse(); draft.rooms[0].name = "Renamed Roman";
@@ -725,4 +725,26 @@ test("stale color confirmations cannot overwrite another user's change", async (
   await f.click(ids[0], "confirm", undefined, 99); const before = await f.engine.runtime.read();
   await f.click(ids[1], "confirm", undefined, 98);
   assert.deepEqual(await f.engine.runtime.read(), before);
+});
+
+
+test("household Set color offers unused colors, rejects taken colors and persists once", async () => {
+  const f = setup(); const id = await f.open(false, f.group, 99);
+  await f.click(id, "edit", undefined, 99); await f.click(id, "setcolor", undefined, 99); await f.click(id, "pickcolor", 1, 99);
+  const palette = await f.storage.get("menu:" + id);
+  assert.ok(palette.availableColors.includes("🔵")); assert.ok(!palette.availableColors.includes("🔴")); assert.ok(!palette.availableColors.includes("🟣"));
+  await f.click(id, "choosecolor", 0, 99);
+  assert.equal(await f.storage.get("runtime:v1"), undefined);
+  await f.click(id, "choosecolor", 4, 99); await f.click(id, "confirm", undefined, 99);
+  const model = await f.engine.runtime.read();
+  assert.equal(colorMap(model).room1, "🔵"); assert.equal(colorMap(model).room0, "🔴");
+  assert.deepEqual(model.overrides, {});
+  assert.equal(model.colorPaletteVersion, 2);
+});
+
+test("original stored orange/violet palette upgrades without duplicates or repeated changes", () => {
+  const model = { versions: [{ rooms: [{id:"a",name:"A"},{id:"b",name:"B"}] }], roomColors: { a:"🟠", b:"🟣" } };
+  const upgraded = colorMap(model);
+  assert.deepEqual(upgraded, { a:"🟣", b:"🟠" });
+  assert.deepEqual(colorMap({ ...model, roomColors: upgraded, colorPaletteVersion: 2 }), upgraded);
 });

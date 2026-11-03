@@ -342,6 +342,8 @@ Public schedules show current/upcoming rooms, completion and From/To ranges (To 
 
 ### Room colors
 
-The shared `ROOM_COLORS` array in `src/room-colors.js` contains 🔴 🟠 🟡 🟢 🔵 🟣 🟤 ⚫ ⚪. Existing rooms initially receive colors in their saved order. Stable room IDs retain their colors through renames, reordering and duty swaps. Added rooms receive an unused color when available (colors repeat beyond nine room identities).
+The shared `ROOM_COLORS` array in `src/room-colors.js` contains 🔴 🟣 🟡 🟢 🔵 🟠 🟤 ⚫ ⚪. Existing rooms initially receive colors in their saved order. Stable room IDs retain their colors through renames, reordering and duty swaps. Added rooms receive an unused color when available (colors repeat beyond nine room identities).
 
 Anyone in the household group can use **Menu → Edit → Swap colors → select two rooms → Confirm**. Colors change in schedules, room editors, Set/Swap choices, previews and new reminders. The current delivered reminder is refreshed, preserving its Done status. Historical messages and private tests are not bulk-edited. Color changes are persisted and audited, and stale confirmations are rejected. No duties or dates change.
+
+**Edit → Set color** lets household members select a room and an unused palette color, then confirm. Used colors are hidden and availability is rechecked on confirmation. Use Swap colors for occupied colors. Violet replaces orange in the default order; the original saved orange/violet assignments are exchanged once during palette upgrade, preserving uniqueness. Explicit new color choices persist unchanged.

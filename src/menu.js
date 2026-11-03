@@ -1,4 +1,4 @@
-import { colorMap, roomLabel } from "./room-colors.js";
+import { colorMap, roomLabel, ROOM_COLORS, availableColors } from "./room-colors.js";
 import { assignment, current, nextIndex, dateString, intervalDays, validateVersion, deliveryTarget } from "./runtime.js";
 import { dateNumber, reminderContent } from "./schedule.js";
 import { UserError } from "./user-error.js";
@@ -47,12 +47,18 @@ export class ManagementMenu {
       rows = [[b("📅 Schedule", "schedule")], [b("✏️ Edit", "edit")], [b("🔧 Admin", "admin")]];
     } else if (s.screen === "edit") {
       text = "✏️ EDIT\nSet the current room directly, or swap duties between two turns.";
-      rows = [[b("🔄 Swap upcoming turns", "swap")], [b("🏠 Set current turn", "setcurrent"), b("🔄 Swap current turn", "currentroom")], [b("🎨 Swap colors", "colors")], [b("Back", "menu")]];
+      rows = [[b("🔄 Swap upcoming turns", "swap")], [b("🏠 Set current turn", "setcurrent"), b("🔄 Swap current turn", "currentroom")], [b("🎨 Set color", "setcolor"), b("🔄 Swap colors", "colors")], [b("Back", "menu")]];
     } else if (s.screen === "colors") {
       s.colorRooms = [...new Map(model.versions.filter(v => v.endIndex == null || v.endIndex >= (current(model, this.now())?.index ?? 0)).flatMap(v => v.rooms).map(r => [r.id, r])).values()];
       text = s.colorFirst == null ? "🎨 SWAP ROOM COLORS\nChoose the first room." : "🎨 SWAP ROOM COLORS\nChoose the other room. Duties stay unchanged.";
+      if (s.settingColor) text = "🎨 SET ROOM COLOR\nChoose a room.";
       rows = s.colorRooms.map((r, i) => r.id === s.colorFirst ? null : [b(label(r), "pickcolor", i)]).filter(Boolean);
       rows.push([b("Back", "edit"), b("Cancel", "cancel")]);
+    } else if (s.screen === "palette") {
+      s.availableColors = availableColors(model);
+      text = "🎨 CHOOSE AN UNUSED COLOR\n" + (s.availableColors.length ? "Only unassigned colors are shown." : "All colors are assigned. Use Swap colors instead.");
+      rows = s.availableColors.map(c => [b(c, "choosecolor", ROOM_COLORS.indexOf(c))]);
+      rows.push([b("Back", "setcolor"), b("Cancel", "cancel")]);
     } else if (s.screen === "admin") {
       text = `🧹 Cleaning Management\n${model.enabled ? "▶️ Reminders enabled" : "⏸ Reminders paused"}`;
       rows = [[b("📅 Schedule", "schedule"), b("🧪 Test Reminder", "test")],
@@ -174,7 +180,7 @@ export class ManagementMenu {
     const [, id, revision, action, arg] = match;
     const s = await this.storage.get(`menu:${id}`);
     const publicAction = ["menu", "schedule"].includes(action);
-    const householdAction = ["edit", "colors", "pickcolor", "swap", "pick", "setcurrent", "currentroom", "assigncurrent", "cancel"].includes(action) || (action === "confirm" && ["swap", "currentroom", "colors"].includes(s?.pending?.type));
+    const householdAction = ["edit", "colors", "setcolor", "choosecolor", "pickcolor", "swap", "pick", "setcurrent", "currentroom", "assigncurrent", "cancel"].includes(action) || (action === "confirm" && ["swap", "currentroom", "colors"].includes(s?.pending?.type));
     if (!s || !query.from || !query.message || String(query.message.chat?.id) !== s.chatId ||
         (s.messageId && s.messageId !== query.message.message_id) || query.from?.is_bot) {
       await this.engine.answer(query, "This menu is not available. Send /menu again."); return { status: "ignored" };
@@ -210,11 +216,12 @@ export class ManagementMenu {
     else if (action === "edit") { s.household = true; back(); }
     else if (action === "cancel") back();
     else if (action === "schedule") s.screen = "schedule";
-    else if (action === "colors") { s.colorFirst = undefined; s.screen = "colors"; }
+    else if (action === "colors" || action === "setcolor") { s.colorFirst = undefined; s.settingColor = action === "setcolor"; s.screen = "colors"; }
     else if (action === "pickcolor") {
       if (s.screen !== "colors" || !s.colorRooms?.[+arg]) throw new UserError("Choose a displayed room.");
       const room = s.colorRooms[+arg];
-      if (s.colorFirst == null) s.colorFirst = room.id;
+      if (s.settingColor) { s.colorFirst = room.id; s.screen = "palette"; }
+      else if (s.colorFirst == null) s.colorFirst = room.id;
       else {
         const first = s.colorRooms.find(r => r.id === s.colorFirst);
         if (!first || first.id === room.id) throw new UserError("Choose two different rooms.");
@@ -222,6 +229,15 @@ export class ManagementMenu {
         s.preview = `Swap colors?\n${label(first)} ↔ ${label(room)}\n\nRoom names, duties, dates and completion stay unchanged.`;
         s.screen = "confirm";
       }
+    }
+    else if (action === "choosecolor") {
+      const color = ROOM_COLORS[+arg];
+      if (s.screen !== "palette" || !s.availableColors?.includes(color) || !availableColors(model).includes(color)) throw new UserError("Choose an available color.");
+      const room = s.colorRooms.find(r => r.id === s.colorFirst);
+      if (!room) throw new UserError("Choose a room first.");
+      s.pending = { type: "colors", revision: model.revision, a: room.id, color };
+      s.preview = `Set room color?\n${label(room)} → ${color} ${room.name}\n\nDuties and completion stay unchanged.`;
+      s.screen = "confirm";
     }
     else if (action === "test") {
       if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
@@ -357,11 +373,18 @@ export class ManagementMenu {
         next.enabled = p.enabled; audit = { type: "enabled", description: p.enabled ? "Resumed reminders" : "Paused reminders" };
       } else if (p.type === "colors") {
         const rooms = model.versions.flatMap(v => v.rooms);
-        if (p.a === p.b || !rooms.some(r => r.id === p.a) || !rooms.some(r => r.id === p.b)) throw new UserError("Room list changed. Open a fresh menu.");
-        next.roomColors = colorMap(model);
-        const before = { [p.a]: next.roomColors[p.a], [p.b]: next.roomColors[p.b] };
-        [next.roomColors[p.a], next.roomColors[p.b]] = [next.roomColors[p.b], next.roomColors[p.a]];
-        audit = { type: "colors", description: "Swapped room colors", rooms: [p.a, p.b], before, after: { [p.a]: next.roomColors[p.a], [p.b]: next.roomColors[p.b] } };
+        if (!rooms.some(r => r.id === p.a)) throw new UserError("Room list changed. Open a fresh menu.");
+        next.roomColors = colorMap(model); next.colorPaletteVersion = 2;
+        if (p.color) {
+          if (!availableColors(model).includes(p.color)) throw new UserError("That color is no longer available.");
+          audit = { type: "colors", description: "Set room color", room: p.a, before: next.roomColors[p.a], after: p.color };
+          next.roomColors[p.a] = p.color;
+        } else {
+          if (p.a === p.b || !rooms.some(r => r.id === p.b)) throw new UserError("Choose two different rooms.");
+          const before = { [p.a]: next.roomColors[p.a], [p.b]: next.roomColors[p.b] };
+          [next.roomColors[p.a], next.roomColors[p.b]] = [next.roomColors[p.b], next.roomColors[p.a]];
+          audit = { type: "colors", description: "Swapped room colors", rooms: [p.a, p.b], before, after: { [p.a]: next.roomColors[p.a], [p.b]: next.roomColors[p.b] } };
+        }
         const turn = current(model, this.now());
         const record = turn && await this.storage.get(`turn:${turn.index}`);
         if (record?.messageId) extra[`dirty:${turn.index}`] = turn.index;
