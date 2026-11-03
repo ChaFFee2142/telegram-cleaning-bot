@@ -172,7 +172,7 @@ test("confirmed swap affects two assignments only, persists and reverses safely"
   assert.equal(assignment(model, 1).room, "Kristina & Nazar"); assert.equal(assignment(model, 4).room, "Vladimir");
   assert.equal((await f.storage.list({ prefix: "audit:" })).size, 1);
   const restarted = new ManagedEngine(f.storage, rotation, "-100123", f.api, false, f.engine.now);
-  assert.match(await restarted.scheduleView(), /2026-11-09 10:00 — Keith/);
+  assert.match(await restarted.scheduleView(), /Keith\n📅 From: 9 Nov 2026, 10:00/);
   await f.click(id, "changes"); await f.click(id, "undo", 0); await f.click(id, "confirm");
   model = await f.engine.runtime.read(); assert.equal(assignment(model, 0).room, "Vladimir");
 });
@@ -466,7 +466,7 @@ test("three-day periods cross months and DST at constant Warsaw time", async () 
   f.setTime("2027-03-29T07:59:59Z"); assert.equal((await f.engine.currentAssignment()).index, 0);
   f.setTime("2027-03-29T08:00:00Z"); assert.equal((await f.engine.tick()).turn.index, 1);
   assert.equal((await f.engine.tick()).status, "already_sent");
-  assert.match(await f.engine.scheduleView(), /2027-04-01 10:00/);
+  assert.match(await f.engine.scheduleView(), /1 Apr 2027, 10:00/);
 });
 
 
@@ -548,13 +548,14 @@ test("current reassignment edits a completed reminder while paused and preserves
   const future = [1,2,3,4].map(i => assignment(model, i));
   const id = await f.open(); await f.click(id, "currentroom", undefined, 99);
   assert.equal((await f.storage.get("menu:" + id)).screen, "admin");
-  await f.click(id, "currentroom"); await f.click(id, "assigncurrent", 2);
+  await f.click(id, "currentroom"); await f.click(id, "assigncurrent", 1);
   assert.match((await f.storage.get("menu:" + id)).preview, /Done status will be cleared/);
   await f.click(id, "cancel"); assert.equal((await f.storage.get("turn:0")).room, "Vladimir");
-  await f.click(id, "currentroom"); await f.click(id, "assigncurrent", 2); await f.click(id, "confirm");
+  await f.click(id, "currentroom"); await f.click(id, "assigncurrent", 1); await f.click(id, "confirm");
   model = await f.engine.runtime.read();
   assert.equal(current(model, f.engine.now()).room, "Keith");
-  assert.deepEqual([1,2,3,4].map(i => assignment(model, i)), future);
+  assert.equal(assignment(model, 2).room, "Vladimir");
+  assert.deepEqual([1,3,4].map(i => assignment(model, i)), [future[0],future[2],future[3]]);
   assert.equal(model.enabled, false);
   const saved = await f.storage.get("turn:0");
   assert.equal(saved.messageId, old.messageId); assert.equal(saved.completed, undefined);
@@ -582,7 +583,7 @@ test("current room confirmation rejects cutover, new completion and uncertain de
 
 test("an unsent current duty uses the reassigned room on its normal scheduled send", async () => {
   const f = setup(); f.setTime("2026-11-09T12:00:00Z");
-  const id = await f.open(); await f.click(id, "currentroom"); await f.click(id, "assigncurrent", 3); await f.click(id, "confirm");
+  const id = await f.open(); await f.click(id, "currentroom"); await f.click(id, "assigncurrent", 2); await f.click(id, "confirm");
   assert.equal(await f.storage.get("turn:0"), undefined);
   await f.click(id, "admin"); await f.click(id, "toggle"); await f.click(id, "confirm");
   await f.engine.tick();
@@ -614,6 +615,44 @@ test("existing saved future targets take effect without moving or resending deli
   assert.equal((await f.engine.currentAssignment()).chatId, "-200");
   assert.equal((await f.engine.tick()).status, "already_sent");
   assert.deepEqual(await f.storage.get("turn:0"), original);
-  assert.match(await f.engine.scheduleView(), /previous chat/);
+  assert.doesNotMatch(await f.engine.scheduleView(), /previous chat|destination|Reminders|Europe\/Warsaw/);
   assert.equal(f.calls.filter(c => c.method === "sendMessage").length, 1);
+});
+
+
+test("household members swap upcoming and current turns but cannot access admin changes", async () => {
+  const f = setup(true); f.setTime("2026-11-09T12:00:00Z"); await f.engine.tick();
+  let id = await f.open(false, f.group, 99);
+  await f.click(id, "edit", undefined, 99);
+  assert.equal((await f.storage.get("menu:" + id)).screen, "edit");
+  for (const action of ["admin", "toggle", "reset", "settings", "rooms", "reopen", "test"]) {
+    await f.click(id, action, undefined, 99);
+    assert.equal((await f.storage.get("menu:" + id)).screen, "edit");
+  }
+  await f.click(id, "swap", undefined, 99); await f.click(id, "pick", 1, 99); await f.click(id, "pick", 2, 99);
+  await f.click(id, "confirm", undefined, 98);
+  assert.equal((await f.engine.runtime.read()).revision, 0);
+  await f.click(id, "confirm", undefined, 99);
+  let model = await f.engine.runtime.read();
+  assert.equal(assignment(model, 1).room, "Keith"); assert.equal(assignment(model, 2).room, "Kristina & Nazar");
+  id = await f.open(false, f.group, 98); await f.click(id, "edit", undefined, 98);
+  await f.click(id, "currentroom", undefined, 98); await f.click(id, "assigncurrent", 0, 98); await f.click(id, "confirm", undefined, 98);
+  model = await f.engine.runtime.read();
+  assert.equal(current(model, f.engine.now()).room, "Keith"); assert.equal(assignment(model, 1).room, "Vladimir");
+  assert.equal(assignment(model, 2).room, "Kristina & Nazar");
+  assert.equal((await f.storage.get("turn:0")).room, "Keith");
+  assert.equal(await f.menu.allowedChat({ id: -999, type: "group" }, { id: 98 }), false);
+});
+
+test("public schedule has ranges without operational details; menu retains reminder status", async () => {
+  const f = setup(); f.setTime("2026-11-09T12:00:00Z");
+  const text = await f.engine.scheduleView();
+  assert.match(text, /From: 9 Nov 2026, 10:00\n   To: 16 Nov 2026, 10:00/);
+  assert.doesNotMatch(text, /destination|Reminders|paused|Europe\/Warsaw|Swaps apply/);
+  const id = await f.open(false);
+  assert.match((await f.menu.screen(await f.storage.get("menu:" + id))).text, /Reminders paused/);
+  let model = await f.engine.runtime.read(), draft = await f.engine.runtime.draft(model);
+  draft.startDate = "2026-12-01";
+  model = await f.engine.runtime.migrate(model, draft);
+  assert.equal(current(model, f.engine.now()).endDate, "2026-12-01");
 });

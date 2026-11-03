@@ -39,9 +39,16 @@ export function currentTurn(config, now = new Date()) {
   return { index, room: config.rooms[index % 4], dueDate };
 }
 
+export function dutyRange(record) {
+  const fmt = value => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Warsaw", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
+  if (record.dueAt && record.endAt) return `📅 From: ${fmt(record.dueAt)}\n   To: ${fmt(record.endAt)}`;
+  const end = record.endDate ?? new Date((dateNumber(record.dueDate) + (record.frequencyWeeks ?? 1) * 7) * DAY).toISOString().slice(0, 10);
+  return `📅 From: ${record.dueDate}\n   To: ${end}`;
+}
+
 export function messageText(record) {
   const heading = record.frequencyWeeks && record.frequencyWeeks !== 1 ? "Cleaning duty" : "Weekly cleaning duty";
-  const opening = `🧹 ${heading}\n\n🏠 ${record.room}\nWeek starting ${record.dueDate}\n\nPlease clean the shared areas, then tap ✅ Done.`;
+  const opening = `🧹 ${heading}\n\n🏠 ${record.room}\n${dutyRange(record)}\n\nPlease clean the shared areas, then tap ✅ Done.`;
   if (!record.completed) return opening;
   return `${opening}\n\n✅ Done — ${record.completed.name}\nRecorded: ${record.completed.at}`;
 }

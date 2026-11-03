@@ -33,7 +33,10 @@ export function assignment(model, index) {
   const room = v.rooms.find(r => r.id === roomId);
   if (!room) throw new UserError("Invalid saved room assignment.");
   const dueDate = dateString(dateNumber(v.startDate) + offset * intervalDays(v));
-  return { index, roomId, room: room.name, dueDate, chatId: v.chatId, version: v.id, frequencyWeeks: intervalDays(v) / 7,
+  const following = model.versions.find(n => n.baseIndex === index + 1);
+  const endDate = following?.startDate ?? dateString(dateNumber(dueDate) + intervalDays(v));
+  const endAt = warsawInstant(endDate, following?.hour ?? v.hour, following?.minute ?? v.minute);
+  return { index, roomId, room: room.name, dueDate, endDate, endAt, chatId: v.chatId, version: v.id, frequencyWeeks: intervalDays(v) / 7,
     dueAt: warsawInstant(dueDate, v.hour, v.minute) };
 }
 

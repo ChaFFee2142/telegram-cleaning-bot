@@ -9,6 +9,14 @@ export class TelegramError extends Error {
 export function telegramClient(token, fetcher = fetch) {
   return async (method, payload) => {
     if (!token) throw new TelegramError("BOT_TOKEN_MISSING", { definitive: true });
+    if (["sendMessage", "editMessageText"].includes(method) && typeof payload.text === "string" && !payload.parse_mode && !payload.entities) {
+      const escape = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+      const text = payload.text.split("\n").map((line, i) => {
+        const safe = escape(line);
+        return line && (i === 0 || /^(🏠|📅 From:|\s*To:|Upcoming turns:)/u.test(line)) ? `<b>${safe}</b>` : safe;
+      }).join("\n");
+      payload = { ...payload, text, parse_mode: "HTML" };
+    }
     let response, body;
     try {
       response = await fetcher(`https://api.telegram.org/bot${token}/${method}`, {

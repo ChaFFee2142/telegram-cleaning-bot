@@ -315,3 +315,18 @@ test("undo is available to other housemates, persistent, replay-safe and never r
   assert.ok((await storage.get("turn:0")).completed);
   assert.equal(calls.filter(c => c.method === "sendMessage").length, 1);
 });
+
+
+test("message formatting highlights headings and date ranges and escapes room input safely", async () => {
+  const sent = [];
+  const client = telegramClient("test", async (_url, request) => { sent.push(JSON.parse(request.body)); return Response.json({ ok: true, result: true }); });
+  const text = "Schedule\n🏠 Kristina & <Nazar>\n📅 From: 9 Nov\n   To: 16 Nov";
+  await client("sendMessage", { chat_id: 1, text });
+  await client("editMessageText", { chat_id: 1, message_id: 2, text });
+  assert.equal(sent[0].text, sent[1].text);
+  assert.equal(sent[0].parse_mode, "HTML");
+  assert.match(sent[0].text, /<b>🏠 Kristina &amp; &lt;Nazar&gt;<\/b>/);
+  assert.match(sent[0].text, /<b>   To: 16 Nov<\/b>/);
+  await client("answerCallbackQuery", { callback_query_id: "x", text: "Done" });
+  assert.equal(sent[2].parse_mode, undefined);
+});

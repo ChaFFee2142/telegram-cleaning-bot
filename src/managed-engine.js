@@ -1,3 +1,4 @@
+import { dutyRange } from "./schedule.js";
 import { RotationEngine } from "./engine.js";
 import { RuntimeRotation, assignment, current, nextIndex, deliveryTarget } from "./runtime.js";
 
@@ -15,20 +16,18 @@ export class ManagedEngine extends RotationEngine {
   async scheduleView() {
     const model = await this.runtime.read();
     const turn = current(model, this.now());
-    const lines = ["🧹 Cleaning schedule", model.enabled ? "▶️ Reminders enabled" : "⏸ Automatic reminders are paused", `Reminder destination: ${deliveryTarget(model)}`];
+    const lines = ["🧹 CLEANING SCHEDULE"];
     if (turn) {
       const record = await this.storage.get(`turn:${turn.index}`);
-      if (record?.messageId && record.chatId !== deliveryTarget(model)) lines.push("The current reminder was already sent to the previous chat; new reminders use the selected destination.");
-      lines.push("", `🏠 Current: ${record?.room ?? turn.room}`, `From ${turn.dueDate}`, record?.completed ? "✅ Done" : "⏳ Not marked done");
+      lines.push("", `🏠 Current: ${record?.room ?? turn.room}`, dutyRange(turn), record?.completed ? "✅ Done" : "⏳ Not marked done");
     } else lines.push("", "The rotation has not started yet.");
     lines.push("", "Upcoming turns:");
     const first = nextIndex(model, this.now());
     for (let index = first; index < first + 4; index++) {
       const t = assignment(model, index);
       const v = model.versions.find(v => v.id === t.version);
-      lines.push(`${t.dueDate} ${String(v.hour).padStart(2, "0")}:${String(v.minute).padStart(2, "0")} — ${t.room}`);
+      lines.push("", `🏠 ${t.room}`, dutyRange(t));
     }
-    lines.push("", "All times Europe/Warsaw. Swaps apply only to the selected dates.");
     return lines.join("\n");
   }
   async postSchedule(message) {
