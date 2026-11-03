@@ -121,11 +121,15 @@ export class RuntimeRotation {
       rooms: [...version.rooms.slice(offset), ...version.rooms.slice(0, offset)] };
   }
 
-  async spliceTurn(model, index, roomId) {
-    await this.assertFuture(model, [index]);
+  async spliceTurn(model, index, roomId, skipCurrent = false) {
+    if (skipCurrent) {
+      if (roomId || current(model, this.engine.now())?.index !== index) throw new UserError("The current duty changed. Open a fresh menu.");
+      const record = await this.storage.get(`turn:${index}`);
+      if (record?.status === "uncertain") throw new UserError("Resolve uncertain reminder delivery first.");
+    } else await this.assertFuture(model, [index]);
     const turn = assignment(model, index), version = model.versions.at(-1);
     if (turn.version !== version.id) throw new UserError("Choose a turn after the pending settings change takes effect.");
-    for (const [, record] of await this.storage.list({ prefix: "turn:" })) if (record.index >= index) throw new UserError("A later turn has a delivery record; resolve it first.");
+    for (const [, record] of await this.storage.list({ prefix: "turn:" })) if (record.index > index || (!skipCurrent && record.index === index)) throw new UserError("A later turn has a delivery record; resolve it first.");
     const eligible = version.rooms.filter(r => !version.excludedIds?.includes(r.id));
     if (roomId && !eligible.some(r => r.id === roomId)) throw new UserError("Choose an available room.");
     const offset = (index - version.baseIndex + (roomId ? 0 : 1)) % eligible.length;

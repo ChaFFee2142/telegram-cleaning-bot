@@ -868,3 +868,45 @@ test("Settings backdating into the current duty offers a confirmed restart inste
   assert.deepEqual(await f.storage.get("turn:0"),record);
   await f.engine.tick();assert.equal(await f.storage.get("turn:1"),undefined);
 });
+
+
+test("fresh reset restores Vladimir first even after the underlying rotation was shifted", async () => {
+  const f=setup();let model=await f.engine.runtime.read();
+  model=await f.engine.runtime.spliceTurn(model,0);await f.storage.put("runtime:v1",model);
+  assert.equal(assignment(model,0).room,"Kristina & Nazar");
+  const id=await f.open();await f.click(id,"reset");
+  assert.deepEqual((await f.storage.get("menu:"+id)).draft.rooms.map(r=>r.name),["Vladimir","Kristina & Nazar","Keith","Roman"]);
+  await f.click(id,"preview");await f.click(id,"confirm");
+  model=await f.engine.runtime.read();
+  assert.equal(current(model,f.engine.now()).room,"Vladimir");
+  assert.equal(model.enabled,false);
+});
+
+test("household skip current advances the whole order and edits in place with replay protection", async () => {
+  const f=setup(true);f.setTime("2026-11-09T12:00:00Z");await f.engine.tick();
+  const old=await f.storage.get("turn:0");old.completed={userId:"17",name:"Tester",at:f.engine.now().toISOString()};await f.storage.put("turn:0",old);
+  const id=await f.open(false,f.group,99);await f.click(id,"edit",undefined,99);await f.click(id,"skipcurrent",undefined,99);
+  await f.click(id,"cancel",undefined,99);assert.deepEqual(await f.storage.get("turn:0"),old);
+  await f.click(id,"skipcurrent",undefined,99);
+  const rev=(await f.storage.get("menu:"+id)).rev;
+  await f.click(id,"confirm",undefined,98);assert.deepEqual(await f.storage.get("turn:0"),old);
+  await f.click(id,"confirm",undefined,99);await f.click(id,"confirm",undefined,99,rev);
+  const model=await f.engine.runtime.read();
+  assert.deepEqual([0,1,2,3,4].map(i=>assignment(model,i).room),["Kristina & Nazar","Keith","Roman","Vladimir","Kristina & Nazar"]);
+  const updated=await f.storage.get("turn:0");assert.equal(updated.messageId,old.messageId);assert.equal(updated.completed,undefined);assert.equal(updated.dueDate,old.dueDate);
+  assert.deepEqual([...(await f.storage.list({prefix:"audit:"})).values()][0].previousRecord,old);
+  assert.equal((await f.engine.callback({id:"old",data:"done:0:"+old.nonce,from:{id:17},message:{message_id:old.messageId,chat:f.group}})).status,"ignored");
+  assert.equal((await f.engine.tick()).status,"already_sent");
+  assert.equal((await f.storage.list({prefix:"audit:"})).size,1);
+});
+
+test("skip current rejects uncertain sends, later delivered turns and changed completion", async () => {
+  const f=setup(true);f.setTime("2026-11-09T12:00:00Z");await f.engine.tick();
+  const id=await f.open(false,f.group,99);await f.click(id,"edit",undefined,99);await f.click(id,"skipcurrent",undefined,99);
+  const record=await f.storage.get("turn:0");record.completed={userId:"17",name:"Tester",at:f.engine.now().toISOString()};await f.storage.put("turn:0",record);
+  await f.click(id,"confirm",undefined,99);assert.equal((await f.storage.list({prefix:"audit:"})).size,0);
+  record.status="uncertain";await f.storage.put("turn:0",record);
+  let model=await f.engine.runtime.read();await assert.rejects(f.engine.runtime.spliceTurn(model,0,undefined,true),/uncertain/);
+  record.status="sent";await f.storage.put("turn:0",record);await f.storage.put("turn:2",{index:2,status:"sent"});
+  await assert.rejects(f.engine.runtime.spliceTurn(model,0,undefined,true),/later turn/);
+});

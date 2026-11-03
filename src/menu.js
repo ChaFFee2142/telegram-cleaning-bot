@@ -18,6 +18,11 @@ export function parseAdminIds(value) {
 }
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const timeText = v => `${String(v.hour).padStart(2, "0")}:${String(v.minute).padStart(2, "0")}`;
+// Reset uses the original household order, not the phase of the last schedule version.
+const freshOrder = rooms => [...rooms].sort((a,b) => {
+  const rank = r => /^room[0-3]$/.test(r.id) ? Number(r.id.slice(4)) : 4;
+  return rank(a)-rank(b);
+});
 const cleanName = name => String(name || "Housemate").replace(/[\r\n\u0000-\u001f]/g, " ").slice(0, 80);
 
 export class ManagementMenu {
@@ -47,7 +52,7 @@ export class ManagementMenu {
       rows = [[b("📅 Schedule", "schedule")], [b("✏️ Edit", "edit")], [b("🔧 Admin", "admin")]];
     } else if (s.screen === "edit") {
       text = "✏️ EDIT\nSet the current room directly, or swap duties between two turns.";
-      rows = [[b("🔄 Swap upcoming turns", "swap")], [b("🏠 Set current turn", "setcurrent"), b("🔄 Swap current turn", "currentroom")], [b("⏭ Skip turn", "skipturn"), b("➕ Insert turn", "insertturn")], [b("🏖 Room availability", "availability")], [b("🎨 Set color", "setcolor"), b("🔄 Swap colors", "colors")], [b("Back", "menu")]];
+      rows = [[b("🔄 Swap upcoming turns", "swap")], [b("🏠 Set current turn", "setcurrent"), b("🔄 Swap current turn", "currentroom")], [b("⏭ Skip current turn", "skipcurrent")], [b("⏭ Skip upcoming turn", "skipturn"), b("➕ Insert turn", "insertturn")], [b("🏖 Room availability", "availability")], [b("🎨 Set color", "setcolor"), b("🔄 Swap colors", "colors")], [b("Back", "menu")]];
     } else if (s.screen === "turnshift") {
       text = s.shiftMode === "skip" ? "⏭ SKIP A TURN\nChoose an upcoming duty to remove. Later duties move one period earlier." : "➕ INSERT A TURN\nChoose where to insert a duty. This and later duties move one period later.";
       const first = nextIndex(model, this.now());
@@ -195,7 +200,7 @@ export class ManagementMenu {
     const [, id, revision, action, arg] = match;
     const s = await this.storage.get(`menu:${id}`);
     const publicAction = ["menu", "schedule"].includes(action);
-    const householdAction = ["edit", "skipturn", "insertturn", "shiftpick", "insertpick", "availability", "away", "colors", "setcolor", "choosecolor", "pickcolor", "swap", "pick", "setcurrent", "currentroom", "assigncurrent", "cancel"].includes(action) || (action === "confirm" && ["swap", "currentroom", "colors", "shift", "availability"].includes(s?.pending?.type));
+    const householdAction = ["edit", "skipcurrent", "skipturn", "insertturn", "shiftpick", "insertpick", "availability", "away", "colors", "setcolor", "choosecolor", "pickcolor", "swap", "pick", "setcurrent", "currentroom", "assigncurrent", "cancel"].includes(action) || (action === "confirm" && ["swap", "currentroom", "colors", "shift", "availability"].includes(s?.pending?.type));
     if (!s || !query.from || !query.message || String(query.message.chat?.id) !== s.chatId ||
         (s.messageId && s.messageId !== query.message.message_id) || query.from?.is_bot) {
       await this.engine.answer(query, "This menu is not available. Send /menu again."); return { status: "ignored" };
@@ -231,6 +236,17 @@ export class ManagementMenu {
     else if (action === "edit") { s.household = true; back(); }
     else if (action === "cancel") back();
     else if (action === "schedule") s.screen = "schedule";
+    else if (action === "skipcurrent") {
+      if (!["edit", "admin"].includes(s.screen)) throw new UserError("Open Edit first.");
+      const turn = current(model,this.now());
+      if (!turn) throw new UserError("The rotation has not started yet.");
+      const proposed = await this.engine.runtime.spliceTurn(model,turn.index,undefined,true);
+      const record = await this.storage.get(`turn:${turn.index}`);
+      s.pending = { type:"shift", revision:model.revision, index:turn.index, skipCurrent:true,
+        completionRevision:record?.completionRevision ?? 0, completion:JSON.stringify(record?.completed ?? null) };
+      s.preview = `Skip the current duty for ${label(turn)}?\nThe next room takes over now, with the same handover dates. Later duties move one period earlier. The existing reminder is updated and Done is cleared; previous completion stays in history.\n\nAfter change:\n${Array.from({length:5},(_,i)=>{const t=assignment(proposed,turn.index+i);return t.dueDate+" — "+roomLabel(proposed,t);}).join("\n")}`;
+      s.screen = "confirm";
+    }
     else if (action === "skipturn" || action === "insertturn") { s.shiftMode = action === "skipturn" ? "skip" : "insert"; s.screen = "turnshift"; }
     else if (action === "availability") s.screen = "availability";
     else if (action === "away") {
@@ -321,7 +337,7 @@ export class ManagementMenu {
     } else if (action === "reset") {
       if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
       s.draft = await this.engine.runtime.draft(model);
-      s.draft.rooms = structuredClone(model.versions.at(-1).rooms);
+      s.draft.rooms = freshOrder(structuredClone(model.versions.at(-1).rooms));
       s.draft.startDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Warsaw", year: "numeric", month: "2-digit", day: "2-digit" }).format(this.now());
       s.reset = true; s.draftRevision = model.revision; s.screen = "settings";
     } else if (action === "toggle") {
@@ -397,6 +413,7 @@ export class ManagementMenu {
       const active = current(model, this.now());
       const restartForDate = !!active && warsawInstant(s.draft.startDate, s.draft.hour, s.draft.minute) <= active.dueAt;
       const reset = !!s.reset || restartForDate;
+      if (restartForDate && !s.reset) s.draft.rooms = freshOrder(s.draft.rooms);
       const proposed = await this.engine.runtime.migrate(model, s.draft, reset);
       const removed = model.versions.at(-1).rooms.filter(r => !s.draft.rooms.some(n => n.id === r.id));
       const swaps = Object.keys(model.overrides).filter(i => +i >= s.draft.baseIndex).length;
@@ -421,8 +438,18 @@ export class ManagementMenu {
         if (p.enabled) validateVersion(model.versions.at(-1));
         next.enabled = p.enabled; audit = { type: "enabled", description: p.enabled ? "Resumed reminders" : "Paused reminders" };
       } else if (p.type === "shift") {
-        next = await this.engine.runtime.spliceTurn(model,p.index,p.roomId);
-        audit = { type:"shift", description:p.roomId ? "Inserted an upcoming duty" : "Skipped an upcoming duty", previousVersions:model.versions, previousOverrides:model.overrides, index:p.index, roomId:p.roomId ?? null };
+        next = await this.engine.runtime.spliceTurn(model,p.index,p.roomId,p.skipCurrent);
+        const previousRecord = p.skipCurrent ? await this.storage.get(`turn:${p.index}`) : null;
+        if (p.skipCurrent && ((previousRecord?.completionRevision ?? 0) !== p.completionRevision || JSON.stringify(previousRecord?.completed ?? null) !== p.completion)) throw new UserError("Completion changed. Open a fresh menu.");
+        if (previousRecord) {
+          const replacement = assignment(next,p.index);
+          const updated = { ...previousRecord, room:replacement.room, roomId:replacement.roomId, color:replacement.color, version:replacement.version,
+            completionRevision:(previousRecord.completionRevision ?? 0)+1 };
+          delete updated.completed;
+          extra[`turn:${p.index}`] = updated;
+          if (updated.messageId) extra[`dirty:${p.index}`] = p.index;
+        }
+        audit = { type:"shift", previousRecord, description:p.skipCurrent ? "Skipped current duty" : p.roomId ? "Inserted an upcoming duty" : "Skipped an upcoming duty", previousVersions:model.versions, previousOverrides:model.overrides, index:p.index, roomId:p.roomId ?? null };
       } else if (p.type === "availability") {
         next = await this.engine.runtime.migrate(model,p.draft);
         audit = { type:"availability", description:"Updated room availability", previousVersions:model.versions, previousOverrides:model.overrides, excludedIds:p.draft.excludedIds };
@@ -495,7 +522,7 @@ export class ManagementMenu {
         try { if (record?.messageId) await this.engine.edit(record); }
         catch { s.notice += " Reminder color update pending; it will retry when reminders run."; }
       }
-      if (p.type === "reopen" || (p.type === "currentroom" && extra[`turn:${p.index}`]?.messageId)) {
+      if (p.type === "reopen" || (["currentroom", "shift"].includes(p.type) && extra[`turn:${p.index}`]?.messageId)) {
         try { await this.engine.edit(extra[`turn:${p.index}`]); }
         catch { s.notice += " Message update pending; use Reopen current duty again to retry the edit."; }
       }
