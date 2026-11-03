@@ -44,13 +44,13 @@ export class ManagementMenu {
       text = `🧹 CLEANING MENU\n${model.enabled ? "▶️ Reminders enabled" : "⏸ Reminders paused"}`;
       rows = [[b("📅 Schedule", "schedule")], [b("✏️ Edit", "edit")], [b("🔧 Admin", "admin")]];
     } else if (s.screen === "edit") {
-      text = "✏️ EDIT\nSwap two upcoming turns, or exchange the current duty with an upcoming turn.";
-      rows = [[b("🔄 Swap upcoming turns", "swap")], [b("🏠 Swap current turn", "currentroom")], [b("Back", "menu")]];
+      text = "✏️ EDIT\nSet the current room directly, or swap duties between two turns.";
+      rows = [[b("🔄 Swap upcoming turns", "swap")], [b("🏠 Set current turn", "setcurrent"), b("🔄 Swap current turn", "currentroom")], [b("Back", "menu")]];
     } else if (s.screen === "admin") {
       text = `🧹 Cleaning Management\n${model.enabled ? "▶️ Reminders enabled" : "⏸ Reminders paused"}`;
       rows = [[b("📅 Schedule", "schedule"), b("🧪 Test Reminder", "test")],
         [b("🔄 Swap Turns", "swap"), b("👥 Manage Rooms", "rooms")],
-        [b("🏠 Change current turn", "currentroom")],
+        [b("🏠 Set current turn", "setcurrent"), b("🔄 Swap current turn", "currentroom")],
         [b("⚙️ Settings", "settings"), b(model.enabled ? "⏸ Pause" : "▶️ Resume", "toggle")],
         [b("↩️ Reopen current duty", "reopen"), b("🆕 Start fresh", "reset")], [b("📜 Changes / Undo", "changes")], [b("Back", "menu")]];
     } else if (s.screen === "schedule") {
@@ -68,6 +68,11 @@ export class ManagementMenu {
           s.currentRooms.push(other);
           rows.push([b(`${other.dueDate} — ${other.room}`, "assigncurrent", s.currentRooms.length - 1)]);
         }
+      }
+      if (s.setCurrent) {
+        text = `🏠 SET CURRENT DUTY\n${turn.room} — ${turn.dueDate}\nChoose a room. Upcoming turns stay unchanged.`;
+        s.currentRooms = model.versions.find(v => v.id === turn.version).rooms.filter(r => r.id !== turn.roomId).map(r => ({ roomId: r.id, room: r.name }));
+        rows = s.currentRooms.map((r, i) => [b(r.room, "assigncurrent", i)]);
       }
       rows.push([b("Back", s.household ? "edit" : "admin"), b("Cancel", "cancel")]);
     } else if (s.screen === "swap") {
@@ -162,7 +167,7 @@ export class ManagementMenu {
     const [, id, revision, action, arg] = match;
     const s = await this.storage.get(`menu:${id}`);
     const publicAction = ["menu", "schedule"].includes(action);
-    const householdAction = ["edit", "swap", "pick", "currentroom", "assigncurrent", "cancel"].includes(action) || (action === "confirm" && ["swap", "currentroom"].includes(s?.pending?.type));
+    const householdAction = ["edit", "swap", "pick", "setcurrent", "currentroom", "assigncurrent", "cancel"].includes(action) || (action === "confirm" && ["swap", "currentroom"].includes(s?.pending?.type));
     if (!s || !query.from || !query.message || String(query.message.chat?.id) !== s.chatId ||
         (s.messageId && s.messageId !== query.message.message_id) || query.from?.is_bot) {
       await this.engine.answer(query, "This menu is not available. Send /menu again."); return { status: "ignored" };
@@ -204,21 +209,22 @@ export class ManagementMenu {
       await this.storage.put(`menu:${s.id}`, s);
       try { await this.sendTest(s.owner, model); }
       catch { s.notice = "Could not confirm test delivery. Open the bot privately and press Start, then try Test Reminder again. Check your private chat first to avoid duplicate tests."; }
-    } else if (action === "currentroom") {
+    } else if (action === "currentroom" || action === "setcurrent") {
       if (!["admin", "edit"].includes(s.screen)) throw new UserError("Open Edit first.");
       if (!current(model, this.now())) throw new UserError("The rotation has not started yet.");
-      s.screen = "currentroom";
+      s.setCurrent = action === "setcurrent"; s.screen = "currentroom";
     } else if (action === "assigncurrent") {
       if (s.screen !== "currentroom" || s.currentRevision !== model.revision || current(model, this.now())?.index !== s.currentIndex) throw new UserError("The rotation changed. Open a fresh menu.");
       const room = s.currentRooms[+arg];
       if (!room) throw new UserError("Choose a displayed room.");
       const turn = current(model, this.now());
-      await this.engine.runtime.assertFuture(model, [room.index]);
+      if (!s.setCurrent) await this.engine.runtime.assertFuture(model, [room.index]);
       const record = await this.storage.get(`turn:${turn.index}`);
       if (record?.status === "uncertain") throw new UserError("Resolve the uncertain reminder delivery before changing its room.");
-      s.pending = { type: "currentroom", revision: model.revision, index: turn.index, otherIndex: room.index, roomId: room.roomId,
+      s.pending = { type: "currentroom", setOnly: !!s.setCurrent, revision: model.revision, index: turn.index, otherIndex: room.index, roomId: room.roomId,
         completionRevision: record?.completionRevision ?? 0, completion: JSON.stringify(record?.completed ?? null) };
       s.preview = `Swap current duty?\nNow: ${turn.room} → ${room.room}\n${room.dueDate}: ${room.room} → ${turn.room}\nStart: ${turn.dueDate}\nOnly these two turns change. The existing reminder will be edited.${record?.completed ? " Its Done status will be cleared, with the previous completion retained in history." : ""}`;
+      if (s.setCurrent) s.preview = `Set current duty?\n${turn.room} → ${room.room}\nStart: ${turn.dueDate}\nOnly this turn changes. Upcoming turns stay unchanged. The original reminder will be updated.${record?.completed ? " Its Done status will be cleared; the previous completion stays in history." : ""}`;
       s.screen = "confirm";
     } else if (action === "reopen") {
       if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
@@ -341,17 +347,17 @@ export class ManagementMenu {
       } else if (p.type === "currentroom") {
         const turn = current(model, this.now());
         if (!turn || turn.index !== p.index) throw new UserError("The current duty changed. Open a fresh menu.");
-        await this.engine.runtime.assertFuture(model, [p.otherIndex]);
-        const other = assignment(model, p.otherIndex);
-        if (other.version !== turn.version || other.roomId !== p.roomId) throw new UserError("The upcoming turn changed. Open a fresh menu.");
+        if (!p.setOnly) await this.engine.runtime.assertFuture(model, [p.otherIndex]);
+        const other = p.setOnly ? null : assignment(model, p.otherIndex);
+        if (other && (other.version !== turn.version || other.roomId !== p.roomId)) throw new UserError("The upcoming turn changed. Open a fresh menu.");
         const room = model.versions.find(v => v.id === turn.version).rooms.find(r => r.id === p.roomId);
         if (!room || room.id === turn.roomId) throw new UserError("Choose a different current room.");
         const record = await this.storage.get(`turn:${p.index}`);
         if (record?.status === "uncertain") throw new UserError("Resolve the uncertain reminder delivery first.");
         if ((record?.completionRevision ?? 0) !== p.completionRevision || JSON.stringify(record?.completed ?? null) !== p.completion) throw new UserError("Completion changed after preview. Open a fresh menu.");
         next.overrides[p.index] = room.id;
-        next.overrides[p.otherIndex] = turn.roomId;
-        audit = { type: "currentroom", description: `Swapped current duty (${turn.room}) with ${other.dueDate} (${room.name})`, before: turn, otherBefore: other, previousRecord: record ? structuredClone(record) : null, roomId: room.id };
+        if (!p.setOnly) next.overrides[p.otherIndex] = turn.roomId;
+        audit = { type: "currentroom", description: p.setOnly ? `Set current duty: ${turn.room} → ${room.name}` : `Swapped current duty (${turn.room}) with ${other.dueDate} (${room.name})`, before: turn, otherBefore: other, previousRecord: record ? structuredClone(record) : null, roomId: room.id };
         if (record) {
           record.roomId = room.id; record.room = room.name; delete record.completed;
           record.completionRevision = (record.completionRevision ?? 0) + 1;

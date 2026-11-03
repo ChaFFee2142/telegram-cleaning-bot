@@ -656,3 +656,26 @@ test("public schedule has ranges without operational details; menu retains remin
   model = await f.engine.runtime.migrate(model, draft);
   assert.equal(current(model, f.engine.now()).endDate, "2026-12-01");
 });
+
+
+test("household Set fixes a duplicate without exchanging any upcoming turn", async () => {
+  const f = setup(true); f.setTime("2026-11-09T12:00:00Z");
+  const original = await f.engine.runtime.read(); original.overrides[0] = "room3"; original.overrides[1] = "room3";
+  await f.storage.put("runtime:v1", original); await f.engine.tick();
+  const record = await f.storage.get("turn:0"); record.completed = { userId: "17", name: "Tester", at: f.engine.now().toISOString() }; await f.storage.put("turn:0", record);
+  const before = [1,2,3,4,5].map(i => assignment(original, i));
+  const id = await f.open(false, f.group, 99); await f.click(id, "edit", undefined, 99);
+  await f.click(id, "setcurrent", undefined, 99); await f.click(id, "assigncurrent", 0, 99);
+  assert.match((await f.storage.get("menu:" + id)).preview, /Upcoming turns stay unchanged/);
+  await f.click(id, "cancel", undefined, 99); assert.equal((await f.storage.get("turn:0")).room, "Roman");
+  await f.click(id, "setcurrent", undefined, 99); await f.click(id, "assigncurrent", 0, 99);
+  const revision = (await f.storage.get("menu:" + id)).rev;
+  await f.click(id, "confirm", undefined, 98); assert.equal((await f.storage.get("turn:0")).room, "Roman");
+  await f.click(id, "confirm", undefined, 99); await f.click(id, "confirm", undefined, 99, revision);
+  const after = await f.engine.runtime.read();
+  assert.equal(current(after, f.engine.now()).room, "Vladimir");
+  assert.deepEqual([1,2,3,4,5].map(i => assignment(after, i)), before);
+  const updated = await f.storage.get("turn:0"); assert.equal(updated.room, "Vladimir"); assert.equal(updated.completed, undefined); assert.equal(updated.messageId, record.messageId);
+  assert.equal((await f.storage.list({ prefix: "audit:" })).size, 1);
+  assert.ok([...(await f.storage.list({ prefix: "audit:" })).values()][0].previousRecord.completed);
+});
