@@ -132,7 +132,7 @@ test("test from group reuses production renderer, posts privately and isolates c
   assert.equal(await f.storage.get("config"), undefined);
   assert.deepEqual(await f.engine.runtime.read(), before);
   assert.match(f.calls.at(-1).payload.text, /✅ Done — Tester/);
-  assert.deepEqual(f.calls.at(-1).payload.reply_markup.inline_keyboard, []);
+  assert.equal(f.calls.at(-1).payload.reply_markup.inline_keyboard[0][0].text, "↩️ Undo Done");
   await f.click(id, "admin"); await f.click(id, "test");
   assert.equal((await f.storage.list({ prefix: "test:" })).size, 2);
 });
@@ -467,4 +467,27 @@ test("three-day periods cross months and DST at constant Warsaw time", async () 
   f.setTime("2027-03-29T08:00:00Z"); assert.equal((await f.engine.tick()).turn.index, 1);
   assert.equal((await f.engine.tick()).status, "already_sent");
   assert.match(await f.engine.scheduleView(), /2027-04-01 10:00/);
+});
+
+
+test("private test undo routes correctly, restores Done and stays isolated", async () => {
+  const f = setup(); const id = await f.open(); await f.click(id, "test");
+  const record = [...(await f.storage.list({ prefix: "test:" })).values()][0];
+  const store = new RotationStore({ storage: f.storage }, { ADMIN_USER_IDS: "17" });
+  store.engine = f.engine; store.telegram = f.api;
+  const click = data => store.fetch(new Request("https://internal/telegram", { method: "POST", body: JSON.stringify({ payload: { callback_query: {
+    id: "testcallback", from: { id: 17 }, message: { message_id: record.messageId, chat: f.privateChat }, data,
+  } } }) }));
+  await click("testdone:" + record.testId);
+  const undo = f.calls.at(-1).payload.reply_markup.inline_keyboard[0][0].callback_data;
+  await click(undo);
+  assert.equal((await f.storage.get("test:" + record.testId)).completed, undefined);
+  const done = f.calls.at(-1).payload.reply_markup.inline_keyboard[0][0];
+  assert.equal(done.text, "✅ Done");
+  await click("testdone:" + record.testId);
+  assert.equal((await f.storage.get("test:" + record.testId)).completed, undefined);
+  await click(done.callback_data); await click(undo);
+  assert.ok((await f.storage.get("test:" + record.testId)).completed);
+  assert.equal((await f.storage.list({ prefix: "turn:" })).size, 0);
+  assert.equal(await f.storage.get("runtime:v1"), undefined);
 });

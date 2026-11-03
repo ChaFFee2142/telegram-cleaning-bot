@@ -107,8 +107,8 @@ export class RotationStore {
     if (path === "/telegram") {
       if (payload.callback_query) {
         const query = payload.callback_query;
-        const test = /^testdone:([a-f0-9]{32})$/.exec(query.data ?? "");
-        if (test) return json(await admin.testCallback(query, test[1]));
+        const test = /^test(done|undo):([a-f0-9]{32})(?::(\d{1,10}))?$/.exec(query.data ?? "");
+        if (test) return json(await admin.testCallback(query, test[2], test[1], test[3] ?? 0));
         if ((query.data ?? "").startsWith("m:")) return json(await admin.callback(query));
         return json(await this.engine.callback(query));
       }

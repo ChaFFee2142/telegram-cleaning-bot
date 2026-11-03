@@ -84,7 +84,7 @@ test("duplicate clicks keep first completion and edit original message", async (
   const edits = calls.filter(c => c.method === "editMessageText");
   assert.equal(edits.length, 2);
   assert.equal(edits[0].payload.message_id, 42);
-  assert.deepEqual(edits[0].payload.reply_markup.inline_keyboard, []);
+  assert.equal(edits[0].payload.reply_markup.inline_keyboard[0][0].text, "↩️ Undo Done");
   assert.equal(calls.filter(c => c.method === "sendMessage").length, 1);
 });
 
@@ -292,4 +292,27 @@ test("schedule displays saved rotation after an accidental configuration change"
   await f.engine.postSchedule({ chat: { id: -100123 }, message_id: 20 }, true);
   assert.match(f.calls.at(-1).payload.text, /Current: Vladimir/);
   assert.doesNotMatch(f.calls.at(-1).payload.text, /Other/);
+});
+
+
+test("undo is owner-only, persistent, replay-safe and never resends a reminder", async () => {
+  const { engine, storage, calls, query, api } = fixture();
+  await engine.tick(); await engine.callback(query());
+  const undo = calls.at(-1).payload.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.equal((await engine.callback(query({ data: undo, from: { id: 99 } }))).status, "ignored");
+  assert.ok((await storage.get("turn:0")).completed);
+  engine.telegram = async (method, payload) => { if (method === "editMessageText") throw new Error("NETWORK"); return api(method, payload); };
+  await assert.rejects(engine.callback(query({ data: undo })));
+  assert.equal((await storage.get("turn:0")).completed, undefined);
+  assert.equal((await storage.list({ prefix: "completionUndo:" })).size, 1);
+  const restarted = new RotationEngine(storage, rotation, "-100123", api, engine.now);
+  await restarted.tick();
+  const done = calls.filter(c => c.method === "editMessageText").at(-1).payload.reply_markup.inline_keyboard[0][0];
+  assert.equal(done.text, "✅ Done");
+  assert.equal((await restarted.callback(query())).status, "ignored");
+  await restarted.callback(query({ data: done.callback_data }));
+  assert.ok((await storage.get("turn:0")).completed);
+  assert.equal((await restarted.callback(query({ data: undo }))).status, "ignored");
+  assert.ok((await storage.get("turn:0")).completed);
+  assert.equal(calls.filter(c => c.method === "sendMessage").length, 1);
 });

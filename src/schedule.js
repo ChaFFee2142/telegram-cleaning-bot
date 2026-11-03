@@ -48,9 +48,12 @@ export function messageText(record) {
 
 // One renderer for both production and private tests, including completed edits.
 export function reminderContent(record, callbackData) {
+  const revision = record.completionRevision ?? 0;
+  const action = record.completed ? "undo" : "done";
+  callbackData ??= record.testId ? `test${action}:${record.testId}:${revision}` : `${action}:${record.index}:${record.nonce}:${revision}`;
   return {
     text: messageText(record),
-    reply_markup: { inline_keyboard: record.completed ? [] : [[{ text: "✅ Done", callback_data: callbackData }]] },
+    reply_markup: { inline_keyboard: [[{ text: record.completed ? "↩️ Undo Done" : "✅ Done", callback_data: callbackData }]] },
   };
 }
 

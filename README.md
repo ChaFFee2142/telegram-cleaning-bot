@@ -325,3 +325,7 @@ Official references:
 `src/config.js` defines the schedule; `schedule.js` calculates calendar turns; `engine.js` stores delivery/completion state; `worker.js` handles routes and serialization; `telegram.js` calls Telegram without logging token-bearing URLs. `.github/workflows/reminder.yml` runs schedule checks. `scripts/` contains setup/admin tools and `test/` holds offline regression tests.
 
 No credentials are included. `.env`, `.dev.vars`, dependencies, local runtime data and IDE settings are excluded from Git.
+
+### Undo an accidental completion
+
+After pressing **✅ Done**, the same reminder shows **↩️ Undo Done**. Only the person who completed it can undo it. Undo restores the original pending reminder and Done button without sending another message or changing the rotation. Live reversals retain the previous completion in a separate history record. Old button deliveries cannot reverse a newer completion. Private test reminders support the same flow and remain isolated. Previously completed messages without this button are not automatically edited by deployment.

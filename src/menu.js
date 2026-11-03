@@ -359,12 +359,21 @@ export class ManagementMenu {
     if (!Number.isSafeInteger(result?.message_id)) throw new UserError("TELEGRAM_DELIVERY_UNKNOWN");
     await this.storage.put(`test:${id}`, { ...record, status: "sent", messageId: result.message_id });
   }
-  async testCallback(query, id) {
+  async testCallback(query, id, action = "done", revision = 0) {
     const record = await this.storage.get(`test:${id}`);
-    if (!record || !this.isAdmin(query.from) || record.actor !== String(query.from.id) ||
+    if (!record || (record.completionRevision ?? 0) !== Number(revision) || !this.isAdmin(query.from) || record.actor !== String(query.from.id) ||
         query.message?.chat?.type !== "private" || String(query.message.chat.id) !== record.actor ||
         (record.messageId && query.message.message_id !== record.messageId)) {
       await this.engine.answer(query, "This test belongs to its administrator's private chat."); return { status: "ignored" };
+    }
+    if (action === "undo") {
+      if (!record.completed) return { status: "ignored" };
+      delete record.completed;
+      record.completionRevision = (record.completionRevision ?? 0) + 1;
+      await this.storage.put({ [`test:${id}`]: record, [`testdirty:${id}`]: id });
+      await this.engine.answer(query, "Test completion undone. Household duties are unchanged.");
+      await this.editTest(record);
+      return { status: "test_undone" };
     }
     await this.engine.answer(query, "Test completed. Household duties are unchanged.");
     if (!record.completed) {
@@ -376,7 +385,7 @@ export class ManagementMenu {
     return { status: "test_completed" };
   }
   async editTest(record) {
-    if (!record?.completed || !record.messageId || record.chatId !== record.actor || !this.ids.has(record.actor)) return;
+    if (!record?.messageId || record.chatId !== record.actor || !this.ids.has(record.actor)) return;
     const content = reminderContent(record);
     await this.api("editMessageText", { chat_id: record.actor, message_id: record.messageId, ...content, text: `🧪 TEST — private preview\n\n${content.text}` });
     await this.storage.delete(`testdirty:${record.testId}`);

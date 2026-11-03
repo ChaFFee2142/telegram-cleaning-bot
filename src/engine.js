@@ -112,18 +112,32 @@ export class RotationEngine {
   }
 
   async callback(query) {
-    const match = /^done:(\d{1,8}):([a-f0-9]{32})$/.exec(query.data ?? "");
+    const match = /^(done|undo):(\d{1,8}):([a-f0-9]{32})(?::(\d{1,10}))?$/.exec(query.data ?? "");
     if (!match || !query.message || !query.from || query.from.is_bot) {
       await this.answer(query, "This button is not available.");
       return { status: "ignored" };
     }
-    const index = Number(match[1]);
+    const index = Number(match[2]);
     const record = await this.storage.get(`turn:${index}`);
-    if (!record || record.nonce !== match[2] || String(query.message.chat?.id) !== record.chatId ||
+    if (!record || record.nonce !== match[3] || (record.completionRevision ?? 0) !== Number(match[4] ?? 0) || String(query.message.chat?.id) !== record.chatId ||
         (record.messageId && record.messageId !== query.message.message_id) ||
         !["sent", "uncertain"].includes(record.status)) {
       await this.answer(query, "This button does not match a saved duty.");
       return { status: "ignored" };
+    }
+    if (match[1] === "undo") {
+      if (!record.completed || record.completed.userId !== String(query.from.id)) {
+        await this.answer(query, "Only the person who marked this done can undo it.");
+        return { status: "ignored" };
+      }
+      const previous = record.completed;
+      delete record.completed;
+      record.completionRevision = (record.completionRevision ?? 0) + 1;
+      await this.storage.put({ [`turn:${index}`]: record, [`dirty:${index}`]: index,
+        [`completionUndo:${index}:${record.completionRevision}`]: { previous, userId: String(query.from.id), at: this.now().toISOString() } });
+      await this.answer(query, "Completion undone. Tap Done after cleaning.");
+      await this.edit(record);
+      return { status: "undone" };
     }
     if (!record.completed) {
       record.completed = {
@@ -142,7 +156,7 @@ export class RotationEngine {
   }
 
   async edit(record) {
-    if (!record?.completed || !record.messageId) return;
+    if (!record?.messageId) return;
     await this.telegram("editMessageText", {
       chat_id: record.chatId, message_id: record.messageId, ...reminderContent(record),
     });
