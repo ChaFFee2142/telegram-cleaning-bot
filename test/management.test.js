@@ -910,3 +910,23 @@ test("skip current rejects uncertain sends, later delivered turns and changed co
   record.status="sent";await f.storage.put("turn:0",record);await f.storage.put("turn:2",{index:2,status:"sent"});
   await assert.rejects(f.engine.runtime.spliceTurn(model,0,undefined,true),/later turn/);
 });
+
+
+test("fresh reset starting-room selection rotates the draft only until confirmed", async () => {
+  const f=setup();const original=await f.engine.runtime.read();const id=await f.open();
+  await f.click(id,"reset");await f.click(id,"startroom");await f.click(id,"startpick",2);
+  assert.deepEqual((await f.storage.get("menu:"+id)).draft.rooms.map(r=>r.name),["Keith","Roman","Vladimir","Kristina & Nazar"]);
+  assert.deepEqual(await f.engine.runtime.read(),original);
+  await f.click(id,"preview");assert.match((await f.storage.get("menu:"+id)).preview,/Order: 🟡 Keith → 🟢 Roman → 🔴 Vladimir → 🟣 Kristina & Nazar/);
+  await f.click(id,"confirm");const model=await f.engine.runtime.read();const now=current(model,f.engine.now());
+  assert.equal(now.room,"Keith");assert.equal(model.enabled,false);
+  assert.deepEqual(Array.from({length:4},(_,i)=>assignment(model,now.index+i).room),["Keith","Roman","Vladimir","Kristina & Nazar"]);
+});
+
+test("starting-room selector excludes away rooms and remains admin-only", async () => {
+  const f=setup();const model=await f.engine.runtime.read();model.versions[0].excludedIds=["room2"];await f.storage.put("runtime:v1",model);
+  const id=await f.open();await f.click(id,"reset");await f.click(id,"startroom");
+  assert.ok(!(await f.storage.get("menu:"+id)).startRooms.some(r=>r.id==="room2"));
+  const publicId=await f.open(false,f.group,99);await f.click(publicId,"edit",undefined,99);await f.click(publicId,"startroom",undefined,99);
+  assert.equal((await f.storage.get("menu:"+publicId)).screen,"edit");
+});

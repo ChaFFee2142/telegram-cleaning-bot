@@ -131,9 +131,15 @@ export class ManagementMenu {
         [b("Remove room", "remove")], [b("Back", "roomlist"), b("Cancel", "cancel")]];
     } else if (s.screen === "settings") {
       const v = s.draft;
-      text = `${s.reset ? "🆕 Start fresh (reminders will pause)" : "⚙️ Schedule settings"}\nStart: ${v.startDate} (${DAYS[new Date(v.startDate + "T00:00:00Z").getUTCDay()]})\nTime: ${timeText(v)} Europe/Warsaw\nFrequency: every ${intervalDays(v)} calendar day(s)${intervalDays(v) === 7 ? " (weekly)" : ""}\nTarget: ${v.chatId || "not set"}\nReminders: ${model.enabled ? "enabled" : "paused"}${intervalDays(v) % 7 ? "\nThe weekday changes each turn; the Warsaw time stays the same." : ""}`;
+      text = `${s.reset ? "🆕 Start fresh (reminders will pause)" : "⚙️ Schedule settings"}${s.reset ? "\nStarting room: " + label(v.rooms.find(r => !v.excludedIds?.includes(r.id))) : ""}\nStart: ${v.startDate} (${DAYS[new Date(v.startDate + "T00:00:00Z").getUTCDay()]})\nTime: ${timeText(v)} Europe/Warsaw\nFrequency: every ${intervalDays(v)} calendar day(s)${intervalDays(v) === 7 ? " (weekly)" : ""}\nTarget: ${v.chatId || "not set"}\nReminders: ${model.enabled ? "enabled" : "paused"}${intervalDays(v) % 7 ? "\nThe weekday changes each turn; the Warsaw time stays the same." : ""}`;
       rows = [[b("Start weekday", "weekday"), b("Time", "time")], [b("Frequency", "frequency"), b("Start date", "date")],
         [b("Target chat", "target"), b("Edit draft rooms", "roomlist")], [b("Preview changes", "preview")], [b("Back", "admin"), b("Cancel", "cancel")]];
+      if (s.reset) rows.unshift([b("🏁 Starting room", "startroom")]);
+    } else if (s.screen === "startroom") {
+      text = "🏁 CHOOSE STARTING ROOM\nThe rotation continues in order from this room. Away rooms are excluded.";
+      s.startRooms = s.draft.rooms.filter(r => !s.draft.excludedIds?.includes(r.id));
+      rows = s.startRooms.map((r,i) => [b(label(r), "startpick", i)]);
+      rows.push([b("Back", "settinglist"), b("Cancel", "cancel")]);
     } else if (s.screen === "frequency") {
       text = "How often should cleaning duty change?\nCalendar days keep the same Warsaw time, including daylight-saving changes.";
       rows = [[b("Daily", "period", 1), b("Every 3 days", "period", 3)],
@@ -388,6 +394,16 @@ export class ManagementMenu {
       if (s.screen !== "weekday" || !/^[0-6]$/.test(arg)) throw new UserError("Choose a weekday.");
       const day = dateNumber(s.draft.startDate), weekday = new Date(day * 86400000).getUTCDay();
       s.draft.startDate = dateString(day + ((+arg - weekday + 7) % 7)); s.screen = "settings";
+    } else if (action === "startroom") {
+      if (!s.reset || s.screen !== "settings" || !s.draft) throw new UserError("Open Start fresh first.");
+      s.screen = "startroom";
+    } else if (action === "startpick") {
+      if (!s.reset || s.screen !== "startroom" || !s.startRooms?.[+arg]) throw new UserError("Choose a displayed starting room.");
+      const id = s.startRooms[+arg].id;
+      const i = s.draft.rooms.findIndex(r => r.id === id);
+      if (i < 0 || s.draft.excludedIds?.includes(id)) throw new UserError("Choose an available room.");
+      s.draft.rooms = [...s.draft.rooms.slice(i), ...s.draft.rooms.slice(0,i)];
+      s.screen = "settings";
     } else if (action === "frequency") {
       if (s.screen !== "settings") throw new UserError("Open Settings first.");
       s.screen = "frequency";
