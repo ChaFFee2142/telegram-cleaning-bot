@@ -142,7 +142,7 @@ export class ManagementMenu {
       rows.push([b("Back", "admin")]);
     } else {
       text = s.notice || "Done.";
-      rows = [[b("Back", s.owner ? "admin" : "menu"), b("Cancel", "cancel")]];
+      rows = [[b("Back", s.household ? "edit" : s.owner ? "admin" : "menu"), b("Cancel", "cancel")]];
     }
     if (s.error) text = `${s.error}\n\n${text}`;
     return { text, reply_markup: { inline_keyboard: rows } };

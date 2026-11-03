@@ -748,3 +748,26 @@ test("original stored orange/violet palette upgrades without duplicates or repea
   assert.deepEqual(upgraded, { a:"🟣", b:"🟠" });
   assert.deepEqual(colorMap({ ...model, roomColors: upgraded, colorPaletteVersion: 2 }), upgraded);
 });
+
+
+test("completion Back returns household editors to Edit and admin actions to Admin", async () => {
+  for (const actor of [17,99]) {
+    for (const kind of ["swap", "set", "color"]) {
+      const f = setup(true); f.setTime("2026-11-09T12:00:00Z");
+      const id = await f.open(false, f.group, actor); await f.click(id, "edit", undefined, actor);
+      if (kind === "swap") { await f.click(id, "swap", undefined, actor); await f.click(id, "pick", 1, actor); await f.click(id, "pick", 2, actor); }
+      if (kind === "set") { await f.click(id, "setcurrent", undefined, actor); await f.click(id, "assigncurrent", 0, actor); }
+      if (kind === "color") { await f.click(id, "colors", undefined, actor); await f.click(id, "pickcolor", 0, actor); await f.click(id, "pickcolor", 1, actor); }
+      await f.click(id, "confirm", undefined, actor);
+      const session = await f.storage.get("menu:" + id);
+      const content = await f.menu.screen(session);
+      const action = content.reply_markup.inline_keyboard[0][0].callback_data.split(":")[3];
+      assert.equal(action, "edit");
+      await f.click(id, action, undefined, actor);
+      assert.equal((await f.storage.get("menu:" + id)).screen, "edit");
+    }
+  }
+  const f = setup(); const id = await f.open(); await f.click(id, "toggle"); await f.click(id, "confirm");
+  const content = await f.menu.screen(await f.storage.get("menu:" + id));
+  assert.equal(content.reply_markup.inline_keyboard[0][0].callback_data.split(":")[3], "admin");
+});
