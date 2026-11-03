@@ -42,9 +42,9 @@ export class ManagementMenu {
     let text, rows = [];
     if (s.screen === "menu") {
       text = `🧹 CLEANING MENU\n${model.enabled ? "▶️ Reminders enabled" : "⏸ Reminders paused"}`;
-      rows = [[b("📅 Schedule", "schedule")], [b("✏️ Edit rota", "edit")], [b("🔧 Admin", "admin")]];
+      rows = [[b("📅 Schedule", "schedule")], [b("✏️ Edit", "edit")], [b("🔧 Admin", "admin")]];
     } else if (s.screen === "edit") {
-      text = "✏️ EDIT ROTA\nSwap two upcoming turns, or exchange the current duty with an upcoming turn.";
+      text = "✏️ EDIT\nSwap two upcoming turns, or exchange the current duty with an upcoming turn.";
       rows = [[b("🔄 Swap upcoming turns", "swap")], [b("🏠 Swap current turn", "currentroom")], [b("Back", "menu")]];
     } else if (s.screen === "admin") {
       text = `🧹 Cleaning Management\n${model.enabled ? "▶️ Reminders enabled" : "⏸ Reminders paused"}`;
@@ -205,7 +205,7 @@ export class ManagementMenu {
       try { await this.sendTest(s.owner, model); }
       catch { s.notice = "Could not confirm test delivery. Open the bot privately and press Start, then try Test Reminder again. Check your private chat first to avoid duplicate tests."; }
     } else if (action === "currentroom") {
-      if (!["admin", "edit"].includes(s.screen)) throw new UserError("Open Edit rota first.");
+      if (!["admin", "edit"].includes(s.screen)) throw new UserError("Open Edit first.");
       if (!current(model, this.now())) throw new UserError("The rotation has not started yet.");
       s.screen = "currentroom";
     } else if (action === "assigncurrent") {
