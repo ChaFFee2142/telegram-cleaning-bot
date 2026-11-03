@@ -491,3 +491,49 @@ test("private test undo routes correctly, restores Done and stays isolated", asy
   assert.equal((await f.storage.list({ prefix: "turn:" })).size, 0);
   assert.equal(await f.storage.get("runtime:v1"), undefined);
 });
+
+
+test("admin can reopen a legacy completed reminder while paused, with confirmation and edit retry", async () => {
+  const f = setup(true); f.setTime("2026-11-09T12:00:00Z"); await f.engine.tick();
+  const record = await f.storage.get("turn:0");
+  record.completed = { userId: "99", name: "Other", at: f.engine.now().toISOString() };
+  await f.storage.put("turn:0", record);
+  const model = await f.engine.runtime.read(); model.enabled = false; await f.storage.put("runtime:v1", model);
+  const id = await f.open(); await f.click(id, "reopen", undefined, 99);
+  assert.equal((await f.storage.get("menu:" + id)).screen, "admin");
+  await f.click(id, "reopen"); await f.click(id, "cancel");
+  assert.ok((await f.storage.get("turn:0")).completed);
+  await f.click(id, "reopen");
+  f.engine.telegram = async (method, body) => { if (method === "editMessageText" && body.message_id === record.messageId) throw new Error("NETWORK"); return f.api(method, body); };
+  await f.click(id, "confirm");
+  assert.equal((await f.storage.get("turn:0")).completed, undefined);
+  assert.equal(await f.storage.get("dirty:0"), 0);
+  f.engine.telegram = f.api;
+  await f.click(id, "admin"); await f.click(id, "reopen");
+  assert.equal(await f.storage.get("dirty:0"), undefined);
+  assert.equal((await f.engine.runtime.read()).enabled, false);
+  assert.ok(f.calls.some(c => c.method === "editMessageText" && c.payload.message_id === record.messageId && c.payload.reply_markup.inline_keyboard[0][0].text === "✅ Done"));
+});
+
+test("start fresh requires confirmation, preserves history, pauses and uses new turn identities", async () => {
+  const f = setup(true); f.setTime("2026-11-09T12:00:00Z"); await f.engine.tick();
+  const old = await f.storage.get("turn:0"); old.completed = { userId: "17", name: "Tester", at: f.engine.now().toISOString() };
+  await f.storage.put("turn:0", old);
+  const before = await f.engine.runtime.read();
+  const id = await f.open(); await f.click(id, "reset", undefined, 99);
+  assert.equal((await f.storage.get("menu:" + id)).screen, "admin");
+  await f.click(id, "reset"); await f.click(id, "preview");
+  assert.match((await f.storage.get("menu:" + id)).preview, /Reminders will PAUSE/);
+  await f.click(id, "cancel"); assert.deepEqual(await f.engine.runtime.read(), before);
+  await f.click(id, "reset"); await f.click(id, "preview"); await f.click(id, "confirm");
+  const model = await f.engine.runtime.read();
+  assert.equal(model.enabled, false);
+  assert.equal(current(model, f.engine.now()).index, 1);
+  assert.equal(current(model, f.engine.now()).room, "Vladimir");
+  assert.deepEqual(await f.storage.get("turn:0"), old);
+  await f.engine.tick(); assert.equal(await f.storage.get("turn:1"), undefined);
+  await f.click(id, "admin"); await f.click(id, "toggle"); await f.click(id, "confirm");
+  await f.engine.tick(); assert.ok((await f.storage.get("turn:1")).messageId);
+  assert.equal((await f.engine.tick()).status, "already_sent");
+  assert.deepEqual(await f.storage.get("turn:0"), old);
+});

@@ -49,7 +49,7 @@ export class ManagementMenu {
       rows = [[b("📅 Schedule", "schedule"), b("🧪 Test Reminder", "test")],
         [b("🔄 Swap Turns", "swap"), b("👥 Manage Rooms", "rooms")],
         [b("⚙️ Settings", "settings"), b(model.enabled ? "⏸ Pause" : "▶️ Resume", "toggle")],
-        [b("📜 Changes / Undo", "changes")], [b("Back", "menu")]];
+        [b("↩️ Reopen current duty", "reopen"), b("🆕 Start fresh", "reset")], [b("📜 Changes / Undo", "changes")], [b("Back", "menu")]];
     } else if (s.screen === "schedule") {
       text = await this.engine.scheduleView();
       rows = [[b("Back", s.owner ? "admin" : "menu")]];
@@ -76,9 +76,9 @@ export class ManagementMenu {
         [b("Remove room", "remove")], [b("Back", "roomlist"), b("Cancel", "cancel")]];
     } else if (s.screen === "settings") {
       const v = s.draft;
-      text = `⚙️ Schedule settings\nStart: ${v.startDate} (${DAYS[new Date(v.startDate + "T00:00:00Z").getUTCDay()]})\nTime: ${timeText(v)} Europe/Warsaw\nFrequency: every ${intervalDays(v)} calendar day(s)${intervalDays(v) === 7 ? " (weekly)" : ""}\nTarget: ${v.chatId || "not set"}\nReminders: ${model.enabled ? "enabled" : "paused"}${intervalDays(v) % 7 ? "\nThe weekday changes each turn; the Warsaw time stays the same." : ""}`;
+      text = `${s.reset ? "🆕 Start fresh (reminders will pause)" : "⚙️ Schedule settings"}\nStart: ${v.startDate} (${DAYS[new Date(v.startDate + "T00:00:00Z").getUTCDay()]})\nTime: ${timeText(v)} Europe/Warsaw\nFrequency: every ${intervalDays(v)} calendar day(s)${intervalDays(v) === 7 ? " (weekly)" : ""}\nTarget: ${v.chatId || "not set"}\nReminders: ${model.enabled ? "enabled" : "paused"}${intervalDays(v) % 7 ? "\nThe weekday changes each turn; the Warsaw time stays the same." : ""}`;
       rows = [[b("Start weekday", "weekday"), b("Time", "time")], [b("Frequency", "frequency"), b("Start date", "date")],
-        [b("Target chat", "target")], [b("Preview changes", "preview")], [b("Back", "admin"), b("Cancel", "cancel")]];
+        [b("Target chat", "target"), b("Edit draft rooms", "roomlist")], [b("Preview changes", "preview")], [b("Back", "admin"), b("Cancel", "cancel")]];
     } else if (s.screen === "frequency") {
       text = "How often should cleaning duty change?\nCalendar days keep the same Warsaw time, including daylight-saving changes.";
       rows = [[b("Daily", "period", 1), b("Every 3 days", "period", 3)],
@@ -173,7 +173,7 @@ export class ManagementMenu {
   }
 
   async act(s, action, arg, model, query) {
-    const back = () => { s.screen = "admin"; s.pending = s.draft = s.input = s.first = undefined; };
+    const back = () => { s.screen = "admin"; s.pending = s.draft = s.input = s.first = undefined; s.reset = false; };
     if (action === "menu") { back(); s.owner = null; s.screen = "menu"; }
     else if (action === "admin" || action === "cancel") back();
     else if (action === "schedule") s.screen = "schedule";
@@ -184,6 +184,23 @@ export class ManagementMenu {
       await this.storage.put(`menu:${s.id}`, s);
       try { await this.sendTest(s.owner, model); }
       catch { s.notice = "Could not confirm test delivery. Open the bot privately and press Start, then try Test Reminder again. Check your private chat first to avoid duplicate tests."; }
+    } else if (action === "reopen") {
+      if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
+      const turn = current(model, this.now());
+      const record = turn && await this.storage.get(`turn:${turn.index}`);
+      if (record?.messageId && !record.completed && await this.storage.get(`dirty:${turn.index}`) != null) {
+        await this.engine.edit(record); s.screen = "notice"; s.notice = "✅ Pending reminder restored."; return;
+      }
+      if (!record?.completed || !record.messageId) throw new UserError("The current duty has no completed reminder to reopen.");
+      s.pending = { type: "reopen", revision: model.revision, index: turn.index, completionRevision: record.completionRevision ?? 0 };
+      s.preview = `Reopen ${record.room}'s duty from ${record.dueDate}? This restores Done on the original reminder without changing the schedule.`;
+      s.screen = "confirm";
+    } else if (action === "reset") {
+      if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
+      s.draft = await this.engine.runtime.draft(model);
+      s.draft.rooms = structuredClone(model.versions.at(-1).rooms);
+      s.draft.startDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Warsaw", year: "numeric", month: "2-digit", day: "2-digit" }).format(this.now());
+      s.reset = true; s.draftRevision = model.revision; s.screen = "settings";
     } else if (action === "toggle") {
       if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
       s.pending = { type: "enabled", revision: model.revision, enabled: !model.enabled };
@@ -205,7 +222,7 @@ export class ManagementMenu {
         s.screen = "confirm";
       }
     } else if (action === "rooms" || action === "settings") {
-      s.draft = await this.engine.runtime.draft(model); s.draftRevision = model.revision; s.screen = action;
+      s.reset = false; s.draft = await this.engine.runtime.draft(model); s.draftRevision = model.revision; s.screen = action;
     } else if (action === "roomlist" || action === "settinglist") { if (!s.draft) throw new UserError("Open settings again."); s.screen = action === "roomlist" ? "rooms" : "settings"; s.input = undefined; }
     else if (action === "room") {
       if (s.screen !== "rooms" || !s.draft?.rooms[+arg]) throw new UserError("Choose a displayed room.");
@@ -252,12 +269,13 @@ export class ManagementMenu {
     } else if (action === "preview") {
       if (!["rooms", "settings"].includes(s.screen) || !s.draft) throw new UserError("Open Rooms or Settings first.");
       if (model.revision !== s.draftRevision) throw new UserError("Another admin changed the rotation. Open a fresh menu.");
-      const proposed = await this.engine.runtime.migrate(model, s.draft);
+      const proposed = await this.engine.runtime.migrate(model, s.draft, s.reset);
       const removed = model.versions.at(-1).rooms.filter(r => !s.draft.rooms.some(n => n.id === r.id));
       const swaps = Object.keys(model.overrides).filter(i => +i >= s.draft.baseIndex).length;
-      s.pending = { type: "migration", revision: model.revision, draft: structuredClone(s.draft) };
+      s.pending = { type: "migration", reset: !!s.reset, revision: model.revision, draft: structuredClone(s.draft) };
       const nextDates = Array.from({ length: 4 }, (_, i) => assignment(proposed, s.draft.baseIndex + i).dueDate).join(", ");
       s.preview = `Confirm schedule change?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Europe/Warsaw\nEvery ${intervalDays(s.draft)} calendar day(s)\nNext dates: ${nextDates}\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => r.name).join(" → ")}\n\n${removed.length ? `Removed from future rotation: ${removed.map(r => r.name).join(", ")}\n` : ""}${swaps ? `${swaps} future swapped assignments will be cleared.\n` : ""}Existing turn records stay unchanged. This replaces any pending future schedule.${current(proposed, this.now())?.version === proposed.versions.at(-1).id ? " The new first turn is already due. If reminders are enabled, the next automatic check will send it; otherwise it waits until you resume." : " The current turn lasts until this new start."}`;
+      if (s.reset) s.preview = `Start a fresh rotation?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Warsaw\nEvery ${intervalDays(s.draft)} days\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => r.name).join(" → ")}\nDates: ${nextDates}\n\nReminders will PAUSE. The new rotation supersedes the current duty at the selected start and clears future swaps. Existing messages and completion history are retained. Resume when ready; a new reminder may be sent even if the old duty was already delivered.`;
       s.screen = "confirm";
     } else if (action === "changes") s.screen = "changes";
     else if (action === "undo") {
@@ -284,14 +302,26 @@ export class ManagementMenu {
         next = await this.engine.runtime.swap(model, ...entry.indexes);
         extra[`undone:${p.key}`] = { actor: s.owner, at: this.now().toISOString() };
         audit = { type: "undo", description: `Reversed: ${entry.description}`, original: p.key };
+      } else if (p.type === "reopen") {
+        if (current(model, this.now())?.index !== p.index) throw new UserError("The current duty changed. Open a fresh menu.");
+        const record = await this.storage.get(`turn:${p.index}`);
+        if (!record?.completed || (record.completionRevision ?? 0) !== p.completionRevision) throw new UserError("Completion changed. Open a fresh menu.");
+        const previous = record.completed; delete record.completed;
+        record.completionRevision = (record.completionRevision ?? 0) + 1;
+        extra[`turn:${p.index}`] = record; extra[`dirty:${p.index}`] = p.index;
+        audit = { type: "reopen", description: "Reopened current cleaning duty", index: p.index, previous };
       } else if (p.type === "migration") {
-        next = await this.engine.runtime.migrate(model, p.draft);
-        audit = { type: "migration", description: `Future schedule revised from ${p.draft.startDate} ${timeText(p.draft)}`, previousVersions: model.versions, previousOverrides: model.overrides, nextVersions: next.versions };
+        next = await this.engine.runtime.migrate(model, p.draft, p.reset);
+        audit = { type: "migration", description: `${p.reset ? "Started fresh rotation (paused)" : "Future schedule revised"} from ${p.draft.startDate} ${timeText(p.draft)}`, previousVersions: model.versions, previousOverrides: model.overrides, nextVersions: next.versions };
       } else throw new UserError("Unknown change. Open a fresh menu.");
       next.revision++;
       s.screen = "notice"; s.notice = `✅ ${audit.description}.`; s.pending = s.draft = undefined;
       // One atomic Durable Object storage write: state, audit and consumed confirmation.
       await this.storage.put({ "runtime:v1": next, [`audit:${this.id()}`]: { ...audit, actor: s.owner, at: this.now().toISOString(), revision: next.revision }, [`menu:${s.id}`]: s, ...extra });
+      if (p.type === "reopen") {
+        try { await this.engine.edit(extra[`turn:${p.index}`]); }
+        catch { s.notice += " Message update pending; use Reopen current duty again to retry the edit."; }
+      }
     } else throw new UserError("This button is no longer available. Open /admin again.");
   }
 

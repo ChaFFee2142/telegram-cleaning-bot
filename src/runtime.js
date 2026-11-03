@@ -110,7 +110,7 @@ export class RuntimeRotation {
       rooms: [...version.rooms.slice(offset), ...version.rooms.slice(0, offset)] };
   }
 
-  async migrate(model, draft) {
+  async migrate(model, draft, reset = false) {
     validateVersion(draft);
     const index = nextIndex(model, this.engine.now());
     if (draft.baseIndex !== index) throw new UserError("A turn started while this menu was open. Open Settings again.");
@@ -118,7 +118,7 @@ export class RuntimeRotation {
     const now = this.engine.now();
     const start = warsawInstant(draft.startDate, draft.hour, draft.minute);
     const active = current(model, now);
-    if (active && start <= active.dueAt) {
+    if (!reset && active && start <= active.dueAt) {
       throw new UserError("The new start must be after the current turn's start. Existing turns cannot be rewritten.");
     }
     const followingDate = dateString(dateNumber(draft.startDate) + intervalDays(draft));
@@ -130,6 +130,7 @@ export class RuntimeRotation {
       if (record.index >= index) throw new UserError("A future turn already has a delivery record; resolve it before changing settings.");
     }
     const copy = structuredClone(model);
+    if (reset) copy.enabled = false;
     copy.versions = copy.versions.filter(v => v.baseIndex < index);
     if (copy.versions.length) copy.versions.at(-1).endIndex = index - 1;
     copy.versions.push({ ...structuredClone(draft), id: `v${model.revision + 1}`, baseIndex: index });

@@ -295,14 +295,13 @@ test("schedule displays saved rotation after an accidental configuration change"
 });
 
 
-test("undo is owner-only, persistent, replay-safe and never resends a reminder", async () => {
+test("undo is available to other housemates, persistent, replay-safe and never resends a reminder", async () => {
   const { engine, storage, calls, query, api } = fixture();
   await engine.tick(); await engine.callback(query());
   const undo = calls.at(-1).payload.reply_markup.inline_keyboard[0][0].callback_data;
-  assert.equal((await engine.callback(query({ data: undo, from: { id: 99 } }))).status, "ignored");
   assert.ok((await storage.get("turn:0")).completed);
   engine.telegram = async (method, payload) => { if (method === "editMessageText") throw new Error("NETWORK"); return api(method, payload); };
-  await assert.rejects(engine.callback(query({ data: undo })));
+  await assert.rejects(engine.callback(query({ data: undo, from: { id: 99 } })));
   assert.equal((await storage.get("turn:0")).completed, undefined);
   assert.equal((await storage.list({ prefix: "completionUndo:" })).size, 1);
   const restarted = new RotationEngine(storage, rotation, "-100123", api, engine.now);

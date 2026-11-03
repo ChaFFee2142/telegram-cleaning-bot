@@ -126,8 +126,8 @@ export class RotationEngine {
       return { status: "ignored" };
     }
     if (match[1] === "undo") {
-      if (!record.completed || record.completed.userId !== String(query.from.id)) {
-        await this.answer(query, "Only the person who marked this done can undo it.");
+      if (!record.completed) {
+        await this.answer(query, "This duty is already pending.");
         return { status: "ignored" };
       }
       const previous = record.completed;
