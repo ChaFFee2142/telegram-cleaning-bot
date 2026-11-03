@@ -930,3 +930,25 @@ test("starting-room selector excludes away rooms and remains admin-only", async 
   const publicId=await f.open(false,f.group,99);await f.click(publicId,"edit",undefined,99);await f.click(publicId,"startroom",undefined,99);
   assert.equal((await f.storage.get("menu:"+publicId)).screen,"edit");
 });
+
+
+test("fresh reset offers seven previous Warsaw dates and Thursday can select Monday", async () => {
+  const f=setup(); f.setTime("2026-11-05T12:00:00Z"); const id=await f.open(); await f.click(id,"reset");
+  const session=await f.storage.get("menu:"+id);
+  assert.deepEqual(session.recentDates,["2026-10-29","2026-10-30","2026-10-31","2026-11-01","2026-11-02","2026-11-03","2026-11-04"]);
+  const content=await f.menu.screen(session); const buttons=content.reply_markup.inline_keyboard.flat().filter(b=>b.callback_data.includes(":recentdate:"));
+  assert.equal(buttons.length,7);assert.ok(buttons.some(b=>b.text==="Mon 2 Nov"));
+  await f.click(id,"recentdate","2026-11-02");assert.equal((await f.storage.get("menu:"+id)).draft.startDate,"2026-11-02");
+  assert.equal(await f.storage.get("runtime:v1"),undefined);
+  await f.click(id,"preview");await f.click(id,"confirm");
+  assert.equal(current(await f.engine.runtime.read(),f.engine.now()).dueDate,"2026-11-02");
+});
+
+test("quick dates refresh across local midnight and keep the date encoded in existing buttons", async () => {
+  const f=setup();f.setTime("2026-11-05T22:55:00Z");const id=await f.open();await f.click(id,"reset");
+  assert.equal((await f.storage.get("menu:"+id)).recentDates.at(-1),"2026-11-04");
+  f.setTime("2026-11-05T23:05:00Z");await f.click(id,"recentdate","2026-11-02");
+  const s=await f.storage.get("menu:"+id);assert.equal(s.draft.startDate,"2026-11-02");assert.equal(s.recentDates.at(-1),"2026-11-05");
+  await f.click(id,"recentdate","2026-01-01");assert.equal((await f.storage.get("menu:"+id)).draft.startDate,"2026-11-02");
+  await f.click(id,"refreshdates");assert.equal((await f.storage.get("menu:"+id)).recentDates.length,7);
+});

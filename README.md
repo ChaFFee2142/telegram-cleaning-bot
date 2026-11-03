@@ -361,3 +361,5 @@ When **Settings → Start date** selects a date at or before the current duty’
 Fresh reset defaults now restore the original household order: Vladimir → Kristina & Nazar → Keith → Roman, using stable room IDs even after renaming. Added rooms follow those four. Away rooms remain excluded. A backdated Settings restart also restores this order in its explicit preview. Reset pauses reminders as before; review the preview, confirm, then Resume.
 
 In **Admin → Start fresh → Starting room**, choose where the fresh cycle begins. Vladimir is the default when available; selecting Keith rotates the draft to Keith → Roman → Vladimir → Kristina & Nazar. Away rooms cannot be selected. The change stays in the draft until Preview → Confirm; Cancel leaves the live schedule untouched.
+
+Fresh reset includes seven quick-date buttons for the previous seven calendar days (yesterday back through seven days ago), labeled with weekday and date. They recalculate in Warsaw time whenever the settings screen renders; **Refresh dates** refreshes them explicitly. Selecting one only changes the draft; Preview and Confirm are still required. Existing period validation still applies.
