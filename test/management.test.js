@@ -851,3 +851,20 @@ test("schedule Back always returns to the main menu regardless of previous edito
     assert.equal((await f.storage.get("menu:" + id)).screen, "menu");
   }
 });
+
+
+test("Settings backdating into the current duty offers a confirmed restart instead of blocking", async () => {
+  const f=setup(true);f.setTime("2026-11-09T12:00:00Z");await f.engine.tick();
+  const record=await f.storage.get("turn:0"), before=await f.engine.runtime.read();
+  const id=await f.open();await f.click(id,"settings");await f.click(id,"date");await f.input(id,"2026-11-08");await f.click(id,"preview");
+  let session=await f.storage.get("menu:"+id);
+  assert.equal(session.screen,"confirm");assert.equal(session.pending.reset,true);
+  assert.match(session.preview,/overlaps the current duty/);assert.match(session.preview,/Reminders will PAUSE/);
+  assert.deepEqual(await f.engine.runtime.read(),before);
+  await f.click(id,"cancel");assert.deepEqual(await f.engine.runtime.read(),before);
+  await f.click(id,"settings");await f.click(id,"date");await f.input(id,"2026-11-08");await f.click(id,"preview");await f.click(id,"confirm");
+  const after=await f.engine.runtime.read();
+  assert.equal(after.enabled,false);assert.equal(current(after,f.engine.now()).dueDate,"2026-11-08");assert.equal(current(after,f.engine.now()).index,1);
+  assert.deepEqual(await f.storage.get("turn:0"),record);
+  await f.engine.tick();assert.equal(await f.storage.get("turn:1"),undefined);
+});

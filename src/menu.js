@@ -1,5 +1,5 @@
 import { colorMap, roomLabel, ROOM_COLORS, availableColors } from "./room-colors.js";
-import { assignment, current, nextIndex, dateString, intervalDays, validateVersion, deliveryTarget } from "./runtime.js";
+import { assignment, current, nextIndex, dateString, intervalDays, validateVersion, deliveryTarget, warsawInstant } from "./runtime.js";
 import { dateNumber, reminderContent } from "./schedule.js";
 import { UserError } from "./user-error.js";
 
@@ -393,13 +393,17 @@ export class ManagementMenu {
     } else if (action === "preview") {
       if (!["rooms", "settings"].includes(s.screen) || !s.draft) throw new UserError("Open Rooms or Settings first.");
       if (model.revision !== s.draftRevision) throw new UserError("Another admin changed the rotation. Open a fresh menu.");
-      const proposed = await this.engine.runtime.migrate(model, s.draft, s.reset);
+      validateVersion(s.draft);
+      const active = current(model, this.now());
+      const restartForDate = !!active && warsawInstant(s.draft.startDate, s.draft.hour, s.draft.minute) <= active.dueAt;
+      const reset = !!s.reset || restartForDate;
+      const proposed = await this.engine.runtime.migrate(model, s.draft, reset);
       const removed = model.versions.at(-1).rooms.filter(r => !s.draft.rooms.some(n => n.id === r.id));
       const swaps = Object.keys(model.overrides).filter(i => +i >= s.draft.baseIndex).length;
-      s.pending = { type: "migration", reset: !!s.reset, revision: model.revision, draft: structuredClone(s.draft) };
+      s.pending = { type: "migration", reset, revision: model.revision, draft: structuredClone(s.draft) };
       const nextDates = Array.from({ length: 4 }, (_, i) => assignment(proposed, s.draft.baseIndex + i).dueDate).join(", ");
       s.preview = `Confirm schedule change?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Europe/Warsaw\nEvery ${intervalDays(s.draft)} calendar day(s)\nNext dates: ${nextDates}\nTarget (new sends, immediately): ${s.draft.chatId}\nAlready-sent reminders stay in their original chat.\nOrder: ${s.draft.rooms.map(r => label(r)).join(" → ")}\n\n${removed.length ? `Removed from future rotation: ${removed.map(r => label(r)).join(", ")}\n` : ""}${swaps ? `${swaps} future swapped assignments will be cleared.\n` : ""}Existing turn records stay unchanged. This replaces any pending future schedule.${current(proposed, this.now())?.version === proposed.versions.at(-1).id ? " The new first turn is already due. If reminders are enabled, the next automatic check will send it; otherwise it waits until you resume." : " The current turn lasts until this new start."}`;
-      if (s.reset) s.preview = `Start a fresh rotation?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Warsaw\nEvery ${intervalDays(s.draft)} days\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => label(r)).join(" → ")}\nDates: ${nextDates}\n\nReminders will PAUSE. The new rotation supersedes the current duty at the selected start and clears future swaps. Existing messages and completion history are retained. Resume when ready; a new reminder may be sent even if the old duty was already delivered.`;
+      if (reset) s.preview = `${restartForDate && !s.reset ? "This date overlaps the current duty. Applying it starts a new rotation without rewriting old records.\n\n" : ""}Start a fresh rotation?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Warsaw\nEvery ${intervalDays(s.draft)} days\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => label(r)).join(" → ")}\nDates: ${nextDates}\n\nReminders will PAUSE. The new rotation supersedes the current duty at the selected start and clears future swaps. Existing messages and completion history are retained. Resume when ready; a new reminder may be sent even if the old duty was already delivered.`;
       s.screen = "confirm";
     } else if (action === "changes") s.screen = "changes";
     else if (action === "undo") {
