@@ -115,9 +115,15 @@ export class RuntimeRotation {
     const index = nextIndex(model, this.engine.now());
     if (draft.baseIndex !== index) throw new UserError("A turn started while this menu was open. Open Settings again.");
     await this.assertFuture(model, [index]);
-    const boundary = assignment(model, index).dueAt;
-    if (warsawInstant(draft.startDate, draft.hour, draft.minute) < Math.max(boundary, this.engine.now().getTime() + 1)) {
-      throw new UserError("The new start must be at or after the next scheduled handover. Choose a later date if moving the time earlier.");
+    const now = this.engine.now();
+    const start = warsawInstant(draft.startDate, draft.hour, draft.minute);
+    const active = current(model, now);
+    if (active && start <= active.dueAt) {
+      throw new UserError("The new start must be after the current turn's start. Existing turns cannot be rewritten.");
+    }
+    const followingDate = dateString(dateNumber(draft.startDate) + intervalDays(draft));
+    if (warsawInstant(followingDate, draft.hour, draft.minute) <= now.getTime()) {
+      throw new UserError("Choose a start in the current period or the future, not an already-ended period.");
     }
     // Any unexpected future delivery locks migration instead of rewriting its assignment.
     for (const [, record] of await this.storage.list({ prefix: "turn:" })) {

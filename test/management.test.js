@@ -298,14 +298,58 @@ test("failed confirmation edit does not reapply a saved mutation", async () => {
   assert.equal((await f.storage.list({ prefix: "audit:" })).size, 1);
 });
 
-test("migration cannot move a handover earlier or overwrite future delivery", async () => {
+test("migration can move a handover earlier but cannot overwrite future delivery", async () => {
   const f = setup(); const model = await f.engine.runtime.read(), draft = await f.engine.runtime.draft(model);
   draft.hour = 9;
-  await assert.rejects(f.engine.runtime.migrate(model, draft), /at or after/);
+  assert.equal((await f.engine.runtime.migrate(model, draft)).versions.at(-1).hour, 9);
   draft.hour = 10;
   await f.storage.put("turn:3", { index: 3, status: "sent", messageId: 999 });
   await assert.rejects(f.engine.runtime.migrate(model, draft), /future turn/);
   assert.equal(await f.storage.get("runtime:v1"), undefined);
+});
+
+test("pending future start can return to this week and sends only once after confirmation", async () => {
+  const f = setup(true);
+  let id = await f.open(); await f.click(id, "settings"); await f.click(id, "date");
+  await f.input(id, "2026-11-23"); await f.click(id, "preview"); await f.click(id, "confirm");
+  id = await f.open(); await f.click(id, "settings"); await f.click(id, "date");
+  await f.input(id, "2026-11-02"); await f.click(id, "preview");
+  assert.match((await f.storage.get(`menu:${id}`)).preview, /already due/);
+  assert.equal(current(await f.engine.runtime.read(), f.engine.now()), null);
+  await f.click(id, "confirm");
+  assert.equal(current(await f.engine.runtime.read(), f.engine.now()).dueDate, "2026-11-02");
+  await f.engine.tick();
+  assert.equal((await f.engine.tick()).status, "already_sent");
+  assert.equal((await f.storage.list({ prefix: "turn:" })).size, 1);
+});
+
+test("backdating preserves pause and refuses ended periods or rewriting active turns", async () => {
+  const f = setup(); let model = await f.engine.runtime.read();
+  let draft = await f.engine.runtime.draft(model);
+  draft.startDate = "2026-10-26";
+  await assert.rejects(f.engine.runtime.migrate(model, draft), /already-ended/);
+  draft.startDate = "2026-11-02";
+  model = await f.engine.runtime.migrate(model, draft);
+  await f.storage.put("runtime:v1", model);
+  await f.engine.tick();
+  assert.equal((await f.storage.list({ prefix: "turn:" })).size, 0);
+  draft = await f.engine.runtime.draft(model); draft.startDate = "2026-11-02";
+  await assert.rejects(f.engine.runtime.migrate(model, draft), /current turn's start/);
+});
+
+test("advancing a delayed handover preserves delivered history", async () => {
+  const f = setup(true); f.setTime("2026-11-09T09:00:00Z"); await f.engine.tick();
+  const before = await f.storage.get("turn:0");
+  let model = await f.engine.runtime.read(), draft = await f.engine.runtime.draft(model);
+  draft.startDate = "2026-12-01";
+  model = await f.engine.runtime.migrate(model, draft); await f.storage.put("runtime:v1", model);
+  f.setTime("2026-11-18T12:00:00Z");
+  draft = await f.engine.runtime.draft(model); draft.startDate = "2026-11-16";
+  model = await f.engine.runtime.migrate(model, draft); await f.storage.put("runtime:v1", model);
+  await f.engine.tick();
+  assert.deepEqual(await f.storage.get("turn:0"), before);
+  assert.equal(current(model, f.engine.now()).index, 1);
+  assert.equal((await f.engine.tick()).status, "already_sent");
 });
 
 test("undo leaves the original audit immutable and rejects changed assignments", async () => {

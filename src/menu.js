@@ -75,7 +75,7 @@ export class ManagementMenu {
         [b("Remove room", "remove")], [b("Back", "roomlist"), b("Cancel", "cancel")]];
     } else if (s.screen === "settings") {
       const v = s.draft;
-      text = `⚙️ Future schedule\nStart: ${v.startDate} (${DAYS[new Date(v.startDate + "T00:00:00Z").getUTCDay()]})\nTime: ${timeText(v)} Europe/Warsaw\nFrequency: every ${intervalDays(v)} calendar day(s)${intervalDays(v) === 7 ? " (weekly)" : ""}\nTarget: ${v.chatId || "not set"}\nReminders: ${model.enabled ? "enabled" : "paused"}${intervalDays(v) % 7 ? "\nThe weekday changes each turn; the Warsaw time stays the same." : ""}`;
+      text = `⚙️ Schedule settings\nStart: ${v.startDate} (${DAYS[new Date(v.startDate + "T00:00:00Z").getUTCDay()]})\nTime: ${timeText(v)} Europe/Warsaw\nFrequency: every ${intervalDays(v)} calendar day(s)${intervalDays(v) === 7 ? " (weekly)" : ""}\nTarget: ${v.chatId || "not set"}\nReminders: ${model.enabled ? "enabled" : "paused"}${intervalDays(v) % 7 ? "\nThe weekday changes each turn; the Warsaw time stays the same." : ""}`;
       rows = [[b("Start weekday", "weekday"), b("Time", "time")], [b("Frequency", "frequency"), b("Start date", "date")],
         [b("Target chat", "target")], [b("Preview changes", "preview")], [b("Back", "admin"), b("Cancel", "cancel")]];
     } else if (s.screen === "frequency") {
@@ -241,7 +241,7 @@ export class ManagementMenu {
       await this.ask(s, "days", "Reply with the number of calendar days between turns (1–365), for example 3 or 10.");
     } else if (["time", "date"].includes(action)) {
       if (s.screen !== "settings") throw new UserError("Open Settings first.");
-      await this.ask(s, action, { time: "Reply with the reminder time: HH:MM (24-hour Warsaw time).", date: "Reply with the future start date: YYYY-MM-DD. Later turns follow the selected days interval." }[action]);
+      await this.ask(s, action, { time: "Reply with the reminder time: HH:MM (24-hour Warsaw time).", date: "Reply with the start date: YYYY-MM-DD. Choose the current period or a future date; existing turns stay protected." }[action]);
     } else if (action === "chat") {
       if (s.screen !== "target" || !s.targets?.[+arg]) throw new UserError("Choose a registered chat.");
       const target = s.targets[+arg];
@@ -256,7 +256,7 @@ export class ManagementMenu {
       const swaps = Object.keys(model.overrides).filter(i => +i >= s.draft.baseIndex).length;
       s.pending = { type: "migration", revision: model.revision, draft: structuredClone(s.draft) };
       const nextDates = Array.from({ length: 4 }, (_, i) => assignment(proposed, s.draft.baseIndex + i).dueDate).join(", ");
-      s.preview = `Confirm future schedule change?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Europe/Warsaw\nEvery ${intervalDays(s.draft)} calendar day(s)\nNext dates: ${nextDates}\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => r.name).join(" → ")}\n\n${removed.length ? `Removed from future rotation: ${removed.map(r => r.name).join(", ")}\n` : ""}${swaps ? `${swaps} future swapped assignments will be cleared.\n` : ""}Current and historical duties stay unchanged. The current turn lasts until this new start. This replaces any pending future schedule.`;
+      s.preview = `Confirm schedule change?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Europe/Warsaw\nEvery ${intervalDays(s.draft)} calendar day(s)\nNext dates: ${nextDates}\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => r.name).join(" → ")}\n\n${removed.length ? `Removed from future rotation: ${removed.map(r => r.name).join(", ")}\n` : ""}${swaps ? `${swaps} future swapped assignments will be cleared.\n` : ""}Existing turn records stay unchanged. This replaces any pending future schedule.${current(proposed, this.now())?.version === proposed.versions.at(-1).id ? " The new first turn is already due. If reminders are enabled, the next automatic check will send it; otherwise it waits until you resume." : " The current turn lasts until this new start."}`;
       s.screen = "confirm";
     } else if (action === "changes") s.screen = "changes";
     else if (action === "undo") {
