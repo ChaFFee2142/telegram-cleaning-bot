@@ -771,3 +771,69 @@ test("completion Back returns household editors to Edit and admin actions to Adm
   const content = await f.menu.screen(await f.storage.get("menu:" + id));
   assert.equal(content.reply_markup.inline_keyboard[0][0].callback_data.split(":")[3], "admin");
 });
+
+
+test("skip and insert shift upcoming duties with swaps while protecting delivered history", async () => {
+  for (const insert of [false,true]) {
+    const f=setup(true); f.setTime("2026-11-09T12:00:00Z"); await f.engine.tick();
+    const history=await f.storage.get("turn:0"); let model=await f.engine.runtime.read();
+    model=await f.engine.runtime.swap(model,2,3);
+    const before=Array.from({length:8},(_,i)=>assignment(model,i));
+    const changed=await f.engine.runtime.spliceTurn(model,2,insert?"room0":undefined);
+    assert.deepEqual(assignment(changed,1),before[1]);
+    for(let i=2;i<7;i++) {
+      assert.equal(assignment(changed,i).dueDate,before[i].dueDate);
+      assert.equal(assignment(changed,i).roomId, insert?(i===2?"room0":before[i-1].roomId):before[i+1].roomId);
+    }
+    assert.deepEqual(await f.storage.get("turn:0"),history);
+    await assert.rejects(f.engine.runtime.spliceTurn(model,0),/upcoming/);
+    await f.storage.put("turn:5",{index:5,status:"uncertain"});
+    await assert.rejects(f.engine.runtime.spliceTurn(model,2),/delivery record/);
+  }
+});
+
+test("household skip and insert require confirmation and reject another member's button", async () => {
+  for(const insert of [false,true]) {
+    const f=setup(); const id=await f.open(false,f.group,99);
+    await f.click(id,"edit",undefined,99); await f.click(id,insert?"insertturn":"skipturn",undefined,99); await f.click(id,"shiftpick",0,99);
+    if(insert) await f.click(id,"insertpick",2,99);
+    assert.equal(await f.storage.get("runtime:v1"),undefined);
+    await f.click(id,"confirm",undefined,98); assert.equal(await f.storage.get("runtime:v1"),undefined);
+    const rev=(await f.storage.get("menu:"+id)).rev;
+    await f.click(id,"confirm",undefined,99); await f.click(id,"confirm",undefined,99,rev);
+    const model=await f.engine.runtime.read();
+    assert.equal(assignment(model,0).room,insert?"Keith":"Kristina & Nazar");
+    assert.equal(assignment(model,1).room,insert?"Vladimir":"Keith");
+    assert.equal((await f.storage.list({prefix:"audit:"})).size,1);
+  }
+});
+
+test("room availability excludes future duties and restores a room without changing current history", async () => {
+  const f=setup(true); f.setTime("2026-11-09T12:00:00Z"); await f.engine.tick();
+  const record=await f.storage.get("turn:0");
+  const id=await f.open(false,f.group,99); await f.click(id,"edit",undefined,99); await f.click(id,"availability",undefined,99); await f.click(id,"away",1,99);
+  await f.click(id,"confirm",undefined,99);
+  let model=await f.engine.runtime.read();
+  assert.equal(current(model,f.engine.now()).room,"Vladimir");
+  assert.ok(Array.from({length:8},(_,i)=>assignment(model,i+1)).every(t=>t.room!=="Kristina & Nazar"));
+  assert.deepEqual(await f.storage.get("turn:0"),record);
+  await f.click(id,"edit",undefined,99); await f.click(id,"availability",undefined,99);
+  const rooms=(await f.storage.get("menu:"+id)).availabilityRooms;
+  await f.click(id,"away",rooms.findIndex(r=>r.name==="Kristina & Nazar"),99); await f.click(id,"confirm",undefined,99);
+  model=await f.engine.runtime.read();
+  assert.ok(Array.from({length:4},(_,i)=>assignment(model,i+1)).some(t=>t.room==="Kristina & Nazar"));
+  assert.deepEqual(await f.storage.get("turn:0"),record);
+  const draft=await f.engine.runtime.draft(model);draft.excludedIds=draft.rooms.map(r=>r.id);
+  await assert.rejects(f.engine.runtime.migrate(model,draft),/at least one/);
+});
+
+test("skipping across a DST boundary keeps calendar dates and room availability", async () => {
+  const f=setup(); const model=await f.engine.runtime.read();
+  model.versions[0].startDate="2027-03-26";model.versions[0].intervalDays=3;model.versions[0].excludedIds=["room1"];
+  const changed=await f.engine.runtime.spliceTurn(model,1);
+  assert.equal(assignment(changed,1).dueDate,"2027-03-29");
+  assert.equal(assignment(changed,1).room,"Roman");
+  assert.equal(assignment(changed,2).dueDate,"2027-04-01");
+  assert.equal(assignment(changed,2).room,"Vladimir");
+  assert.equal(new Date(assignment(changed,1).dueAt).toISOString(),"2027-03-29T08:00:00.000Z");
+});

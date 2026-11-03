@@ -47,7 +47,22 @@ export class ManagementMenu {
       rows = [[b("📅 Schedule", "schedule")], [b("✏️ Edit", "edit")], [b("🔧 Admin", "admin")]];
     } else if (s.screen === "edit") {
       text = "✏️ EDIT\nSet the current room directly, or swap duties between two turns.";
-      rows = [[b("🔄 Swap upcoming turns", "swap")], [b("🏠 Set current turn", "setcurrent"), b("🔄 Swap current turn", "currentroom")], [b("🎨 Set color", "setcolor"), b("🔄 Swap colors", "colors")], [b("Back", "menu")]];
+      rows = [[b("🔄 Swap upcoming turns", "swap")], [b("🏠 Set current turn", "setcurrent"), b("🔄 Swap current turn", "currentroom")], [b("⏭ Skip turn", "skipturn"), b("➕ Insert turn", "insertturn")], [b("🏖 Room availability", "availability")], [b("🎨 Set color", "setcolor"), b("🔄 Swap colors", "colors")], [b("Back", "menu")]];
+    } else if (s.screen === "turnshift") {
+      text = s.shiftMode === "skip" ? "⏭ SKIP A TURN\nChoose an upcoming duty to remove. Later duties move one period earlier." : "➕ INSERT A TURN\nChoose where to insert a duty. This and later duties move one period later.";
+      const first = nextIndex(model, this.now());
+      rows = Array.from({length:8}, (_,i) => { const t = assignment(model, first+i); return [b(`${t.dueDate} — ${label(t)}`, "shiftpick", t.index)]; });
+      rows.push([b("Back", "edit"), b("Cancel", "cancel")]);
+    } else if (s.screen === "insertroom") {
+      text = "➕ INSERT A TURN\nChoose the room for the extra duty.";
+      s.insertRooms = model.versions.at(-1).rooms.filter(r => !model.versions.at(-1).excludedIds?.includes(r.id));
+      rows = s.insertRooms.map((r,i) => [b(label(r), "insertpick", i)]);
+      rows.push([b("Back", "insertturn"), b("Cancel", "cancel")]);
+    } else if (s.screen === "availability") {
+      const v = model.versions.at(-1); s.availabilityRooms = v.rooms;
+      text = "🏖 ROOM AVAILABILITY\nTap a room to mark it away or available. Changes apply from the next duty; the current duty stays unchanged.";
+      rows = v.rooms.map((r,i) => [b(`${v.excludedIds?.includes(r.id) ? "🏖 Away" : "✅ Available"} — ${label(r)}`, "away", i)]);
+      rows.push([b("Back", "edit"), b("Cancel", "cancel")]);
     } else if (s.screen === "colors") {
       s.colorRooms = [...new Map(model.versions.filter(v => v.endIndex == null || v.endIndex >= (current(model, this.now())?.index ?? 0)).flatMap(v => v.rooms).map(r => [r.id, r])).values()];
       text = s.colorFirst == null ? "🎨 SWAP ROOM COLORS\nChoose the first room." : "🎨 SWAP ROOM COLORS\nChoose the other room. Duties stay unchanged.";
@@ -180,7 +195,7 @@ export class ManagementMenu {
     const [, id, revision, action, arg] = match;
     const s = await this.storage.get(`menu:${id}`);
     const publicAction = ["menu", "schedule"].includes(action);
-    const householdAction = ["edit", "colors", "setcolor", "choosecolor", "pickcolor", "swap", "pick", "setcurrent", "currentroom", "assigncurrent", "cancel"].includes(action) || (action === "confirm" && ["swap", "currentroom", "colors"].includes(s?.pending?.type));
+    const householdAction = ["edit", "skipturn", "insertturn", "shiftpick", "insertpick", "availability", "away", "colors", "setcolor", "choosecolor", "pickcolor", "swap", "pick", "setcurrent", "currentroom", "assigncurrent", "cancel"].includes(action) || (action === "confirm" && ["swap", "currentroom", "colors", "shift", "availability"].includes(s?.pending?.type));
     if (!s || !query.from || !query.message || String(query.message.chat?.id) !== s.chatId ||
         (s.messageId && s.messageId !== query.message.message_id) || query.from?.is_bot) {
       await this.engine.answer(query, "This menu is not available. Send /menu again."); return { status: "ignored" };
@@ -216,6 +231,35 @@ export class ManagementMenu {
     else if (action === "edit") { s.household = true; back(); }
     else if (action === "cancel") back();
     else if (action === "schedule") s.screen = "schedule";
+    else if (action === "skipturn" || action === "insertturn") { s.shiftMode = action === "skipturn" ? "skip" : "insert"; s.screen = "turnshift"; }
+    else if (action === "availability") s.screen = "availability";
+    else if (action === "away") {
+      if (s.screen !== "availability" || !s.availabilityRooms?.[+arg]) throw new UserError("Choose a displayed room.");
+      const room = s.availabilityRooms[+arg], draft = await this.engine.runtime.draft(model);
+      const excluded = new Set(draft.excludedIds ?? []);
+      const away = !excluded.has(room.id); if (away) excluded.add(room.id); else excluded.delete(room.id);
+      draft.excludedIds = [...excluded];
+      const proposed = await this.engine.runtime.migrate(model, draft);
+      s.pending = { type: "availability", revision: model.revision, draft };
+      s.preview = `Mark ${label(room)} ${away ? "away" : "available"}?\nFrom ${draft.startDate}. Current duty and history stay unchanged. Future swaps are cleared when the rotation is rebuilt.\nNext rooms: ${Array.from({length:4},(_,i)=>roomLabel(proposed,assignment(proposed,draft.baseIndex+i))).join(" → ")}`;
+      s.screen = "confirm";
+    }
+    else if (action === "shiftpick" || action === "insertpick") {
+      let index, roomId;
+      if (action === "shiftpick") {
+        const first = nextIndex(model, this.now()); index = Number(arg);
+        if (s.screen !== "turnshift" || index < first || index >= first+8) throw new UserError("Choose a displayed upcoming turn.");
+        if (s.shiftMode === "insert") { s.shiftIndex = index; s.screen = "insertroom"; return; }
+      } else {
+        if (s.screen !== "insertroom" || !s.insertRooms?.[+arg]) throw new UserError("Choose a displayed room.");
+        index = s.shiftIndex; roomId = s.insertRooms[+arg].id;
+      }
+      const proposed = await this.engine.runtime.spliceTurn(model,index,roomId);
+      const turn = assignment(model,index);
+      s.pending = { type: "shift", revision: model.revision, index, roomId };
+      s.preview = `${roomId ? "Insert an extra duty" : "Skip " + label(turn)} on ${turn.dueDate}?\nLater duties move one period ${roomId ? "later" : "earlier"}. This can make the workload uneven.\n\nAfter change:\n${Array.from({length:5},(_,i)=>{const t=assignment(proposed,index+i);return t.dueDate+" — "+roomLabel(proposed,t);}).join("\n")}`;
+      s.screen = "confirm";
+    }
     else if (action === "colors" || action === "setcolor") { s.colorFirst = undefined; s.settingColor = action === "setcolor"; s.screen = "colors"; }
     else if (action === "pickcolor") {
       if (s.screen !== "colors" || !s.colorRooms?.[+arg]) throw new UserError("Choose a displayed room.");
@@ -312,7 +356,8 @@ export class ManagementMenu {
       if (action === "rename") return this.ask(s, "rename", "Reply with the new room name (1–80 characters).");
       if (action === "remove") {
         if (s.draft.rooms.length <= 1) throw new UserError("Keep at least one room.");
-        s.draft.rooms.splice(i, 1); s.screen = "rooms";
+        const [removed] = s.draft.rooms.splice(i, 1);
+        s.draft.excludedIds = s.draft.excludedIds?.filter(id => id !== removed.id); s.screen = "rooms";
         s.error = "Room removed from the DRAFT only. Preview and confirm to apply it.";
       } else {
         const j = i + (action === "up" ? -1 : 1);
@@ -371,6 +416,12 @@ export class ManagementMenu {
       if (p.type === "enabled") {
         if (p.enabled) validateVersion(model.versions.at(-1));
         next.enabled = p.enabled; audit = { type: "enabled", description: p.enabled ? "Resumed reminders" : "Paused reminders" };
+      } else if (p.type === "shift") {
+        next = await this.engine.runtime.spliceTurn(model,p.index,p.roomId);
+        audit = { type:"shift", description:p.roomId ? "Inserted an upcoming duty" : "Skipped an upcoming duty", previousVersions:model.versions, previousOverrides:model.overrides, index:p.index, roomId:p.roomId ?? null };
+      } else if (p.type === "availability") {
+        next = await this.engine.runtime.migrate(model,p.draft);
+        audit = { type:"availability", description:"Updated room availability", previousVersions:model.versions, previousOverrides:model.overrides, excludedIds:p.draft.excludedIds };
       } else if (p.type === "colors") {
         const rooms = model.versions.flatMap(v => v.rooms);
         if (!rooms.some(r => r.id === p.a)) throw new UserError("Room list changed. Open a fresh menu.");

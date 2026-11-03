@@ -30,7 +30,9 @@ export function assignment(model, index) {
   const v = model.versions.findLast(v => index >= v.baseIndex && (v.endIndex == null || index <= v.endIndex));
   if (!v) throw new UserError("Assignment is outside this rotation.");
   const offset = index - v.baseIndex;
-  const roomId = model.overrides[index] ?? v.rooms[offset % v.rooms.length].id;
+  const eligible = v.rooms.filter(r => !v.excludedIds?.includes(r.id));
+  if (!eligible.length) throw new UserError("Keep at least one available room.");
+  const roomId = model.overrides[index] ?? eligible[offset % eligible.length].id;
   const room = v.rooms.find(r => r.id === roomId);
   if (!room) throw new UserError("Invalid saved room assignment.");
   const dueDate = dateString(dateNumber(v.startDate) + offset * intervalDays(v));
@@ -61,6 +63,7 @@ export function validateVersion(v) {
   if (!Number.isInteger(intervalDays(v)) || intervalDays(v) < 1 || intervalDays(v) > 365) throw new UserError("Frequency must be 1–365 calendar days.");
   if (!Number.isInteger(v.hour) || v.hour < 0 || v.hour > 23 || !Number.isInteger(v.minute) || v.minute < 0 || v.minute > 59) throw new UserError("Enter a valid 24-hour time, such as 10:00.");
   if (!/^-?[1-9]\d{0,15}$/.test(v.chatId ?? "")) throw new UserError("Choose a registered target chat first.");
+  if (v.excludedIds && (!Array.isArray(v.excludedIds) || v.excludedIds.some(id => !v.rooms.some(r => r.id === id)) || v.rooms.every(r => v.excludedIds.includes(r.id)))) throw new UserError("Keep at least one available room and valid room IDs.");
   dateNumber(v.startDate);
 }
 
@@ -111,9 +114,42 @@ export class RuntimeRotation {
     const turn = assignment(model, index);
     const version = model.versions.find(v => v.id === turn.version);
     // Rotate the list so an unchanged draft preserves the next room rather than restarting at room 1.
-    const offset = (index - version.baseIndex) % version.rooms.length;
+    const eligible = version.rooms.filter(r => !version.excludedIds?.includes(r.id));
+    const nextRoom = eligible[(index - version.baseIndex) % eligible.length];
+    const offset = version.rooms.findIndex(r => r.id === nextRoom.id);
     return { ...structuredClone(version), baseIndex: index, endIndex: undefined, startDate: turn.dueDate,
       rooms: [...version.rooms.slice(offset), ...version.rooms.slice(0, offset)] };
+  }
+
+  async spliceTurn(model, index, roomId) {
+    await this.assertFuture(model, [index]);
+    const turn = assignment(model, index), version = model.versions.at(-1);
+    if (turn.version !== version.id) throw new UserError("Choose a turn after the pending settings change takes effect.");
+    for (const [, record] of await this.storage.list({ prefix: "turn:" })) if (record.index >= index) throw new UserError("A later turn has a delivery record; resolve it first.");
+    const eligible = version.rooms.filter(r => !version.excludedIds?.includes(r.id));
+    if (roomId && !eligible.some(r => r.id === roomId)) throw new UserError("Choose an available room.");
+    const offset = (index - version.baseIndex + (roomId ? 0 : 1)) % eligible.length;
+    const start = version.rooms.findIndex(r => r.id === eligible[offset].id);
+    const rooms = [...version.rooms.slice(start), ...version.rooms.slice(0, start)];
+    const copy = structuredClone(model); copy.roomColors = colorMap(model); copy.colorPaletteVersion = 2;
+    copy.versions = copy.versions.filter(v => v.baseIndex < index);
+    if (copy.versions.length) copy.versions.at(-1).endIndex = index - 1;
+    const suffix = { ...structuredClone(version), rooms, baseIndex: index, endIndex: undefined, startDate: turn.dueDate, id: `v${model.revision + 1}-shift` };
+    const overrides = {};
+    for (const [key, value] of Object.entries(copy.overrides)) {
+      const i = +key;
+      if (i < index) overrides[i] = value;
+      else if (roomId) overrides[i + 1] = value;
+      else if (i > index) overrides[i - 1] = value;
+    }
+    if (roomId) {
+      copy.versions.push({ ...suffix, id: `v${model.revision + 1}-insert`, endIndex: index });
+      overrides[index] = roomId;
+      suffix.baseIndex = index + 1;
+      suffix.startDate = dateString(dateNumber(turn.dueDate) + intervalDays(version));
+    }
+    copy.versions.push(suffix); copy.overrides = overrides;
+    return copy;
   }
 
   async migrate(model, draft, reset = false) {
