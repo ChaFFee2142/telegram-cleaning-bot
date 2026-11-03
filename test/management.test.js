@@ -537,3 +537,54 @@ test("start fresh requires confirmation, preserves history, pauses and uses new 
   assert.equal((await f.engine.tick()).status, "already_sent");
   assert.deepEqual(await f.storage.get("turn:0"), old);
 });
+
+
+test("current reassignment edits a completed reminder while paused and preserves future turns and audit", async () => {
+  const f = setup(true); f.setTime("2026-11-09T12:00:00Z"); await f.engine.tick();
+  const old = await f.storage.get("turn:0");
+  const oldButton = "done:0:" + old.nonce;
+  await f.engine.callback({ id: "done", data: oldButton, from: { id: 17 }, message: { message_id: old.messageId, chat: f.group } });
+  let model = await f.engine.runtime.read(); model.enabled = false; await f.storage.put("runtime:v1", model);
+  const future = [1,2,3,4].map(i => assignment(model, i));
+  const id = await f.open(); await f.click(id, "currentroom", undefined, 99);
+  assert.equal((await f.storage.get("menu:" + id)).screen, "admin");
+  await f.click(id, "currentroom"); await f.click(id, "assigncurrent", 2);
+  assert.match((await f.storage.get("menu:" + id)).preview, /Done status will be cleared/);
+  await f.click(id, "cancel"); assert.equal((await f.storage.get("turn:0")).room, "Vladimir");
+  await f.click(id, "currentroom"); await f.click(id, "assigncurrent", 2); await f.click(id, "confirm");
+  model = await f.engine.runtime.read();
+  assert.equal(current(model, f.engine.now()).room, "Keith");
+  assert.deepEqual([1,2,3,4].map(i => assignment(model, i)), future);
+  assert.equal(model.enabled, false);
+  const saved = await f.storage.get("turn:0");
+  assert.equal(saved.messageId, old.messageId); assert.equal(saved.completed, undefined);
+  const audit = [...(await f.storage.list({ prefix: "audit:" })).values()].at(-1);
+  assert.equal(audit.previousRecord.room, "Vladimir"); assert.ok(audit.previousRecord.completed);
+  assert.equal((await f.engine.callback({ id: "stale", data: oldButton, from: { id: 17 }, message: { message_id: old.messageId, chat: f.group } })).status, "ignored");
+  assert.equal(f.calls.filter(c => c.method === "sendMessage" && c.payload.reply_markup?.inline_keyboard[0]?.[0]?.text === "✅ Done").length, 1);
+  assert.match(await f.engine.scheduleView(), /Current: Keith/);
+});
+
+test("current room confirmation rejects cutover, new completion and uncertain delivery", async () => {
+  for (const change of ["cutover", "completion", "uncertain"]) {
+    const f = setup(true); f.setTime("2026-11-09T12:00:00Z"); await f.engine.tick();
+    const id = await f.open(); await f.click(id, "currentroom"); await f.click(id, "assigncurrent", 1);
+    const record = await f.storage.get("turn:0");
+    if (change === "cutover") f.setTime("2026-11-16T09:00:00Z");
+    if (change === "completion") record.completed = { userId: "17", name: "Tester", at: f.engine.now().toISOString() };
+    if (change === "uncertain") record.status = "uncertain";
+    await f.storage.put("turn:0", record);
+    await f.click(id, "confirm");
+    assert.equal((await f.storage.get("turn:0")).room, "Vladimir");
+    assert.equal((await f.storage.list({ prefix: "audit:" })).size, 0);
+  }
+});
+
+test("an unsent current duty uses the reassigned room on its normal scheduled send", async () => {
+  const f = setup(); f.setTime("2026-11-09T12:00:00Z");
+  const id = await f.open(); await f.click(id, "currentroom"); await f.click(id, "assigncurrent", 3); await f.click(id, "confirm");
+  assert.equal(await f.storage.get("turn:0"), undefined);
+  await f.click(id, "admin"); await f.click(id, "toggle"); await f.click(id, "confirm");
+  await f.engine.tick();
+  assert.equal((await f.storage.get("turn:0")).room, "Roman");
+});

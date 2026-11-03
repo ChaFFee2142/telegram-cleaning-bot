@@ -48,11 +48,20 @@ export class ManagementMenu {
       text = `🧹 Cleaning Management\n${model.enabled ? "▶️ Reminders enabled" : "⏸ Reminders paused"}`;
       rows = [[b("📅 Schedule", "schedule"), b("🧪 Test Reminder", "test")],
         [b("🔄 Swap Turns", "swap"), b("👥 Manage Rooms", "rooms")],
+        [b("🏠 Change current turn", "currentroom")],
         [b("⚙️ Settings", "settings"), b(model.enabled ? "⏸ Pause" : "▶️ Resume", "toggle")],
         [b("↩️ Reopen current duty", "reopen"), b("🆕 Start fresh", "reset")], [b("📜 Changes / Undo", "changes")], [b("Back", "menu")]];
     } else if (s.screen === "schedule") {
       text = await this.engine.scheduleView();
       rows = [[b("Back", s.owner ? "admin" : "menu")]];
+    } else if (s.screen === "currentroom") {
+      const turn = current(model, this.now());
+      if (!turn) throw new UserError("The rotation has not started yet.");
+      s.currentIndex = turn.index; s.currentRevision = model.revision;
+      s.currentRooms = model.versions.find(v => v.id === turn.version).rooms;
+      text = `Change current duty: ${turn.dueDate} — ${turn.room}\nChoose its new room. Future turns keep their existing assignments.`;
+      rows = s.currentRooms.map((r, i) => r.id !== turn.roomId ? [b(r.name, "assigncurrent", i)] : null).filter(Boolean);
+      rows.push([b("Back", "admin"), b("Cancel", "cancel")]);
     } else if (s.screen === "swap") {
       const first = nextIndex(model, this.now());
       text = s.first == null ? "🔄 Select the first upcoming turn." : "🔄 Select the other turn.";
@@ -184,6 +193,21 @@ export class ManagementMenu {
       await this.storage.put(`menu:${s.id}`, s);
       try { await this.sendTest(s.owner, model); }
       catch { s.notice = "Could not confirm test delivery. Open the bot privately and press Start, then try Test Reminder again. Check your private chat first to avoid duplicate tests."; }
+    } else if (action === "currentroom") {
+      if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
+      if (!current(model, this.now())) throw new UserError("The rotation has not started yet.");
+      s.screen = "currentroom";
+    } else if (action === "assigncurrent") {
+      if (s.screen !== "currentroom" || s.currentRevision !== model.revision || current(model, this.now())?.index !== s.currentIndex) throw new UserError("The rotation changed. Open a fresh menu.");
+      const room = s.currentRooms[+arg];
+      if (!room) throw new UserError("Choose a displayed room.");
+      const turn = current(model, this.now());
+      const record = await this.storage.get(`turn:${turn.index}`);
+      if (record?.status === "uncertain") throw new UserError("Resolve the uncertain reminder delivery before changing its room.");
+      s.pending = { type: "currentroom", revision: model.revision, index: turn.index, roomId: room.id,
+        completionRevision: record?.completionRevision ?? 0, completion: JSON.stringify(record?.completed ?? null) };
+      s.preview = `Change current duty from ${turn.room} to ${room.name}?\nStart: ${turn.dueDate}\nOnly this turn changes; future assignments stay unchanged. The existing reminder will be edited.${record?.completed ? " Its Done status will be cleared, with the previous completion retained in history." : ""}`;
+      s.screen = "confirm";
     } else if (action === "reopen") {
       if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
       const turn = current(model, this.now());
@@ -302,6 +326,22 @@ export class ManagementMenu {
         next = await this.engine.runtime.swap(model, ...entry.indexes);
         extra[`undone:${p.key}`] = { actor: s.owner, at: this.now().toISOString() };
         audit = { type: "undo", description: `Reversed: ${entry.description}`, original: p.key };
+      } else if (p.type === "currentroom") {
+        const turn = current(model, this.now());
+        if (!turn || turn.index !== p.index) throw new UserError("The current duty changed. Open a fresh menu.");
+        const room = model.versions.find(v => v.id === turn.version).rooms.find(r => r.id === p.roomId);
+        if (!room || room.id === turn.roomId) throw new UserError("Choose a different current room.");
+        const record = await this.storage.get(`turn:${p.index}`);
+        if (record?.status === "uncertain") throw new UserError("Resolve the uncertain reminder delivery first.");
+        if ((record?.completionRevision ?? 0) !== p.completionRevision || JSON.stringify(record?.completed ?? null) !== p.completion) throw new UserError("Completion changed after preview. Open a fresh menu.");
+        next.overrides[p.index] = room.id;
+        audit = { type: "currentroom", description: `Changed current duty from ${turn.room} to ${room.name}`, before: turn, previousRecord: record ? structuredClone(record) : null, roomId: room.id };
+        if (record) {
+          record.roomId = room.id; record.room = room.name; delete record.completed;
+          record.completionRevision = (record.completionRevision ?? 0) + 1;
+          extra[`turn:${p.index}`] = record;
+          if (record.messageId) extra[`dirty:${p.index}`] = p.index;
+        }
       } else if (p.type === "reopen") {
         if (current(model, this.now())?.index !== p.index) throw new UserError("The current duty changed. Open a fresh menu.");
         const record = await this.storage.get(`turn:${p.index}`);
@@ -318,7 +358,7 @@ export class ManagementMenu {
       s.screen = "notice"; s.notice = `✅ ${audit.description}.`; s.pending = s.draft = undefined;
       // One atomic Durable Object storage write: state, audit and consumed confirmation.
       await this.storage.put({ "runtime:v1": next, [`audit:${this.id()}`]: { ...audit, actor: s.owner, at: this.now().toISOString(), revision: next.revision }, [`menu:${s.id}`]: s, ...extra });
-      if (p.type === "reopen") {
+      if (p.type === "reopen" || (p.type === "currentroom" && extra[`turn:${p.index}`]?.messageId)) {
         try { await this.engine.edit(extra[`turn:${p.index}`]); }
         catch { s.notice += " Message update pending; use Reopen current duty again to retry the edit."; }
       }
