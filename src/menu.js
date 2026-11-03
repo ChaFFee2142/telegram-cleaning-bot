@@ -83,7 +83,7 @@ export class ManagementMenu {
         [b("↩️ Reopen current duty", "reopen"), b("🆕 Start fresh", "reset")], [b("📜 Changes / Undo", "changes")], [b("Back", "menu")]];
     } else if (s.screen === "schedule") {
       text = await this.engine.scheduleView();
-      rows = [[b("Back", s.household ? "edit" : s.owner ? "admin" : "menu")]];
+      rows = [[b("Back", "menu")]];
     } else if (s.screen === "currentroom") {
       const turn = current(model, this.now());
       if (!turn) throw new UserError("The rotation has not started yet.");

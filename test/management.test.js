@@ -837,3 +837,17 @@ test("skipping across a DST boundary keeps calendar dates and room availability"
   assert.equal(assignment(changed,2).room,"Vladimir");
   assert.equal(new Date(assignment(changed,1).dueAt).toISOString(),"2027-03-29T08:00:00.000Z");
 });
+
+
+test("schedule Back always returns to the main menu regardless of previous editor", async () => {
+  for (const source of ["menu", "edit", "admin"]) {
+    const f = setup(); const id = await f.open(source === "admin");
+    if (source === "edit") await f.click(id, "edit");
+    await f.click(id, "schedule");
+    const content = await f.menu.screen(await f.storage.get("menu:" + id));
+    const action = content.reply_markup.inline_keyboard[0][0].callback_data.split(":")[3];
+    assert.equal(action, "menu");
+    await f.click(id, action);
+    assert.equal((await f.storage.get("menu:" + id)).screen, "menu");
+  }
+});
