@@ -130,7 +130,7 @@ npm run admin -- commands
 npm run admin -- commands-info
 ```
 
-Reopen the Telegram chat if its command suggestions have not refreshed. `/setup` remains a manual setup command rather than a household menu item. Existing language-specific or chat-specific command overrides set elsewhere can take precedence over this default menu. See [Telegram's command documentation](https://core.telegram.org/bots/features#commands).
+Reopen the Telegram chat if its command suggestions have not refreshed. `/setup` is included in command suggestions and registers the current chat for an authorized bot admin. Existing language-specific or chat-specific command overrides set elsewhere can take precedence over this default menu. See [Telegram's command documentation](https://core.telegram.org/bots/features#commands).
 
 Send `/schedule` in the configured group (or `/schedule@boiko_n8n_test_bot` to address this bot explicitly). It shows the current room, completion status and next four turns, using the active persisted calendar and swaps. It does not advance the rotation or create a Done button. Admins can also view it privately through the menu.
 
@@ -221,7 +221,7 @@ The registered URL should end in `/telegram`. This replaces the previous webhook
 /setup@boiko_n8n_test_bot
 ```
 
-There is deliberately no public reply. While disabled, the bot saves the chat ID for your private setup check.
+An authorized bot admin receives a registration confirmation in the same chat/topic. Registration does not change the reminder destination or enable reminders: select the chat through private **Admin → Settings → Target chat → Preview changes → Confirm**. Legacy bootstrap discovery (before admin IDs are configured, while disabled) remains silent.
 
 5. Retrieve the ID:
 

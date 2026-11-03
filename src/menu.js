@@ -6,6 +6,7 @@ export const commands = [
   { command: "menu", description: "Open the cleaning menu" },
   { command: "schedule", description: "Show cleaning duty and upcoming turns" },
   { command: "admin", description: "Open management (authorized users only)" },
+  { command: "setup", description: "Register this chat (authorized users only)" },
   { command: "cancel", description: "Cancel your pending menu input" },
 ];
 export function parseAdminIds(value) {

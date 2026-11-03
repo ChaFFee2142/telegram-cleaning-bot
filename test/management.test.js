@@ -42,6 +42,41 @@ function setup(enabled = false) {
     } };
 }
 
+test("setup registers a new group, acknowledges in its topic, and never changes the rotation", async () => {
+  const f = setup(true);
+  const store = new RotationStore({ storage: f.storage }, { ADMIN_USER_IDS: "17", BOT_ENABLED: "true" });
+  store.engine = f.engine; store.telegram = f.api;
+  const before = await f.engine.runtime.read();
+  const message = { message_id: 42, from: { id: 17 }, chat: { id: -999, title: "Home", type: "supergroup" }, message_thread_id: 12, text: "/setup@boiko_n8n_test_bot" };
+  const send = msg => store.fetch(new Request("https://internal/telegram", { method: "POST", body: JSON.stringify({ payload: { message: msg } }) }));
+  await send({ ...message, from: { id: 99 } });
+  await send({ ...message, text: "/setup@another_bot" });
+  assert.equal(await f.storage.get("discoveredChats"), undefined);
+  assert.equal(f.calls.length, 0);
+  await send(message); await send(message);
+  assert.deepEqual(await f.storage.get("discoveredChats"), [{ id: "-999", title: "Home", type: "supergroup" }]);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].payload.message_thread_id, 12);
+  assert.equal(f.calls[0].payload.chat_id, "-999");
+  assert.match(f.calls[0].payload.text, /Chat registered/);
+  assert.deepEqual(await f.engine.runtime.read(), before);
+  assert.equal(await f.storage.get("runtime:v1"), undefined);
+  await store.registerCommands();
+  assert.ok(f.calls.filter(c => c.method === "setMyCommands").every(c => c.payload.commands.some(cmd => cmd.command === "setup")));
+});
+
+test("setup preserves silent disabled bootstrap and rejects bots", async () => {
+  const f = setup();
+  const store = new RotationStore({ storage: f.storage }, { BOT_ENABLED: "false" });
+  store.engine = f.engine; store.telegram = f.api;
+  const send = from => store.fetch(new Request("https://internal/telegram", { method: "POST", body: JSON.stringify({ payload: { message: { message_id: 1, from, chat: f.privateChat, text: "/setup" } } }) }));
+  await send({ id: 17, is_bot: true });
+  assert.equal(await f.storage.get("discoveredChats"), undefined);
+  await send({ id: 17 });
+  assert.equal((await f.storage.get("discoveredChats")).length, 1);
+  assert.equal(f.calls.length, 0);
+});
+
 test("admin IDs fail closed and usernames never grant privileges", async () => {
   assert.deepEqual([...parseAdminIds("17, 18")], ["17", "18"]);
   assert.equal(parseAdminIds("17,username").size, 0);

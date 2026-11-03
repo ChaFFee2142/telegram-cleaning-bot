@@ -1,3 +1,4 @@
+import { registerChat } from "./setup.js";
 import { rotation } from "./config.js";
 import { ManagedEngine } from "./managed-engine.js";
 import { telegramClient } from "./telegram.js";
@@ -121,14 +122,11 @@ export class RotationStore {
         }
         return json(await this.engine.postSchedule(message, this.env.BOT_ENABLED === "true"));
       }
-      if (message?.text && this.engine.runtime && await admin.input(message)) return json({ status: "input_handled" });
-      // During setup only: discover the group without sharing the token with another bot.
-      if ((admin.isAdmin(message?.from) || (!admin.ids.size && this.env.BOT_ENABLED !== "true")) && message?.chat &&
-          /^\/setup(?:@boiko_n8n_test_bot)?(?:\s|$)/i.test(message.text ?? "")) {
-        const chats = await this.state.storage.get("discoveredChats") ?? [];
-        const chat = { id: String(message.chat.id), title: message.chat.title || "Private chat", type: message.chat.type };
-        await this.state.storage.put("discoveredChats", [chat, ...chats.filter(c => c.id !== chat.id)].slice(0, 10));
+      if (message && /^\/setup(?:@boiko_n8n_test_bot)?\s*$/i.test(message.text ?? "")) {
+        await registerChat(this, admin, message);
+        return json({ ok: true });
       }
+      if (message?.text && this.engine.runtime && await admin.input(message)) return json({ status: "input_handled" });
       return json({ ok: true });
     }
     return json({ error: "not_found" }, 404);
