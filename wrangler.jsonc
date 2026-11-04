@@ -17,7 +17,7 @@
   "env": {
     "dev": {
       "name": "telegram-cleaning-bot-dev",
-      "vars": { "BOT_ENABLED": "false", "BOT_USERNAME": "" },
+      "vars": { "BOT_ENABLED": "false", "BOT_USERNAME": "boiko_n8n_test_DEV_bot" },
       "durable_objects": {
         "bindings": [{ "name": "ROTATION", "class_name": "RotationStore" }]
       },
