@@ -1,3 +1,4 @@
+import { parseCommand } from "./commands.js";
 import { colorMap, roomLabel, ROOM_COLORS, availableColors } from "./room-colors.js";
 import { assignment, current, nextIndex, dateString, intervalDays, validateVersion, deliveryTarget, warsawInstant } from "./runtime.js";
 import { dateNumber, reminderContent } from "./schedule.js";
@@ -27,7 +28,7 @@ const freshOrder = rooms => [...rooms].sort((a,b) => {
 const cleanName = name => String(name || "Housemate").replace(/[\r\n\u0000-\u001f]/g, " ").slice(0, 80);
 
 export class ManagementMenu {
-  constructor(engine, ids) { this.engine = engine; this.storage = engine.storage; this.ids = parseAdminIds(ids); }
+  constructor(engine, ids, username) { this.username = username; this.engine = engine; this.storage = engine.storage; this.ids = parseAdminIds(ids); }
   now() { return this.engine.now(); }
   id() { return this.engine.uuid().replaceAll("-", ""); }
   api(method, payload) { return this.engine.telegram(method, payload); }
@@ -613,7 +614,8 @@ export class ManagementMenu {
     if (!id) return false;
     const s = await this.storage.get(`menu:${id}`);
     if (!s || s.owner !== String(message.from.id) || s.screen !== "input" || this.now().getTime() >= s.expires) return false;
-    const cancelling = /^\/cancel(?:@boiko_n8n_test_bot)?\s*$/i.test(message.text ?? "");
+    const command = parseCommand(message.text, this.username);
+    const cancelling = command?.name === "cancel" && !command.args;
     if (!s.private && message.reply_to_message?.message_id !== s.messageId && !cancelling) return false;
     const dedup = `inputmsg:${message.chat.id}:${message.message_id}`;
     if (await this.storage.get(dedup)) return true;

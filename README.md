@@ -356,7 +356,7 @@ Household members can use **Edit → Skip turn** to remove an upcoming duty: lat
 
 When **Settings → Start date** selects a date at or before the current duty’s start, Preview explicitly offers a fresh rotation instead of blocking. Confirmation preserves old records, supersedes the current duty, clears future swaps and pauses reminders. Review the displayed room order before confirming, then Resume when ready. The chosen first period must still include today or be in the future; an already-ended period is rejected. Cancel changes nothing.
 
-**Edit → Skip current turn** immediately advances the next room into the current period and shifts subsequent duties one period earlier. Dates stay fixed. Confirmation shows the next five duties. The current reminder is edited in place, Done is cleared, old buttons expire, and the previous assignment/completion is retained in the audit. Uncertain delivery, later delivered records, and pending schedule-version boundaries block the operation rather than rewriting them.
+**Edit → Skip current turn** immediately advances the next room into the current period and shifts subsequent duties one period earlier. Dates stay fixed. Confirmation shows the next five duties. The current reminder is edited in place, Done is cleared, old buttons expire, and the previous assignment/completion is retained in the audit. Uncertain delivery and later delivered records still block the operation. Pending schedule changes do not: people and existing swaps shift one slot earlier across schedule boundaries, while each slot keeps its original dates and timing.
 
 Fresh reset defaults now restore the original household order: Vladimir → Kristina & Nazar → Keith → Roman, using stable room IDs even after renaming. Added rooms follow those four. Away rooms remain excluded. A backdated Settings restart also restores this order in its explicit preview. Reset pauses reminders as before; review the preview, confirm, then Resume.
 
@@ -367,3 +367,33 @@ Fresh reset includes seven quick-date buttons for the previous seven calendar da
 **Start weekday** selects that day in the current Warsaw calendar week, Monday through Sunday, independent of the existing draft date. Choosing Monday on Thursday or Sunday selects the preceding Monday; choosing Monday on Monday selects today. Sunday selects the end of the current week. The result remains a draft until confirmation.
 
 Menus expire after 30 minutes of inactivity; valid button interactions and text input extend this timeout. Scheduled checks remove expired menu messages even while reminders are paused (normally on the next 10-minute check). Opening a new menu also cleans expired sessions. Expired confirmations never apply changes. Failed cleanup is retried on later checks; messages Telegram no longer permits deleting are edited to remove their buttons instead.
+
+
+## Isolated development bot
+
+`main` remains production. Develop and test on `dev`, then merge to `main` only when ready to update the household bot.
+
+The dev Worker is available at https://telegram-cleaning-bot-dev.spboiko.workers.dev.
+
+The `dev` Wrangler environment deploys `telegram-cleaning-bot-dev`, with its own Durable Object storage and secrets. Never bind it to the production Worker or reuse the live Telegram bot token: Telegram permits only one webhook per bot. Use a separate BotFather bot and a private chat or dedicated test group.
+
+```sh
+git switch dev
+npm ci
+npm run check:dev
+npm run deploy:dev
+node scripts/init-secrets.js --dev
+```
+
+Set `.env.dev`'s `WORKER_URL` to the dev URL. Upload its generated `ADMIN_SECRET`, `CRON_SECRET`, and `WEBHOOK_SECRET` using `npx wrangler secret put NAME --env dev`. Set the separate `BOT_TOKEN`, your `ADMIN_USER_IDS`, and a test-only `CHAT_ID` with the same `--env dev` flag. Set `env.dev.vars.BOT_USERNAME` in `wrangler.jsonc` to your test bot username without `@`, then redeploy. Without a username, bare commands work; addressed commands are ignored.
+
+```sh
+npm run admin:dev -- webhook
+npm run admin:dev -- status
+```
+
+Start the test bot privately, then use `/admin`. Reminders initially remain paused; configure and resume the test schedule when ready. The dev cron checks every 10 minutes, including menu cleanup. The GitHub reminder workflow runs only from `main`, so manually dispatching it from `dev` cannot tick production.
+
+For automatic dev deployments, connect the separate `telegram-cleaning-bot-dev` Worker to this repository in Cloudflare Workers Builds. Select production branch `dev`, deploy command `npm run deploy:dev`, and disable builds from other branches. Keep the existing live Worker's production branch at `main` with other-branch builds disabled. Until that separate build connection is configured, deploy dev explicitly with `npm run deploy:dev`.
+
+Local commands `npm run dev`, `npm run check:dev`, and `npm run admin:dev` use the dev environment. The existing `npm run deploy` and `npm run admin` still target production.

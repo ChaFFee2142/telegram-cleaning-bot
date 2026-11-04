@@ -1016,3 +1016,68 @@ test("opening a replacement cleans expired menus without touching active ones", 
   await f.menu.cleanupExpired();
   assert.equal(f.calls.filter(c => c.method === "deleteMessage").length, 1);
 });
+
+test("skip current crosses pending settings and roster changes while dates and swaps stay intact", async () => {
+  for (const nextStart of [1, 3]) {
+    const f = setup(true);
+    f.setTime("2026-11-09T12:00:00Z");
+    let model = await f.engine.runtime.read();
+    const original = structuredClone(model.versions[0]);
+    model.versions[0].endIndex = nextStart - 1;
+    model.versions.push({ ...original, id: "pending", baseIndex: nextStart,
+      startDate: nextStart === 1 ? "2026-11-12" : "2026-11-30",
+      hour: 18, minute: 30, intervalDays: 3,
+      rooms: [original.rooms[2], { id: "new", name: "New housemate" }, original.rooms[1]],
+      excludedIds: [original.rooms[1].id],
+    });
+    model.overrides[nextStart] = "new";
+    model.overrides[nextStart + 1] = original.rooms[2].id;
+    await f.storage.put("runtime:v1", model);
+    await f.engine.tick();
+    const oldRecord = await f.storage.get("turn:0");
+    const id = await f.open(false, f.group, 99);
+    for (let repeat = 0; repeat < 3; repeat++) {
+      const before = await f.engine.runtime.read();
+      await f.click(id, "edit", undefined, 99);
+      await f.click(id, "skipcurrent", undefined, 99);
+      assert.equal((await f.storage.get(`menu:${id}`)).screen, "confirm");
+      await f.click(id, "confirm", undefined, 99);
+      const after = await f.engine.runtime.read();
+      for (let i = 0; i < 100; i++) {
+        const actual = assignment(after, i), slot = assignment(before, i), source = assignment(before, i + 1);
+        assert.equal(actual.roomId, source.roomId, `room at ${i}`);
+        assert.equal(actual.room, source.room);
+        for (const field of ["dueAt", "dueDate", "endAt", "endDate", "chatId"]) assert.equal(actual[field], slot[field], `${field} at ${i}`);
+      }
+      assert.equal(current(after, f.engine.now()).index, 0);
+      assert.equal((await f.storage.get("turn:0")).messageId, oldRecord.messageId);
+    }
+  }
+});
+
+test("skip current keeps past assignments and dates through a DST change", async () => {
+  const f = setup(); f.setTime("2027-03-22T12:00:00Z");
+  const model = await f.engine.runtime.read(), index = current(model, f.engine.now()).index;
+  const beforePast = assignment(model, index - 1);
+  const draft = await f.engine.runtime.draft(model);
+  draft.intervalDays = 3; draft.hour = 2; draft.minute = 30;
+  const pending = await f.engine.runtime.migrate(model, draft);
+  const shifted = await f.engine.runtime.spliceTurn(pending, index, undefined, true);
+  assert.deepEqual(assignment(shifted, index - 1), beforePast);
+  for (let i = index; i < index + 40; i++) {
+    assert.equal(assignment(shifted, i).roomId, assignment(pending, i + 1).roomId);
+    assert.equal(assignment(shifted, i).dueAt, assignment(pending, i).dueAt);
+    assert.equal(assignment(shifted, i).endAt, assignment(pending, i).endAt);
+  }
+});
+
+test("dev bot accepts its addressed commands and ignores the production username", async () => {
+  const f = setup();
+  const store = new RotationStore({ storage: f.storage }, { ADMIN_USER_IDS: "17", BOT_USERNAME: "cleaning_dev_bot" });
+  store.engine = f.engine;
+  const send = (text, message_id) => store.fetch(new Request("https://internal/telegram", { method: "POST", body: JSON.stringify({ payload: { message: { text, message_id, from: { id: 17 }, chat: f.privateChat } } }) }));
+  await send("/menu@boiko_n8n_test_bot", 1);
+  assert.equal(f.calls.length, 0);
+  await send("/menu@cleaning_dev_bot", 2);
+  assert.equal(f.calls.filter(c => c.method === "sendMessage").length, 1);
+});

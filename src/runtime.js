@@ -128,8 +128,9 @@ export class RuntimeRotation {
       if (record?.status === "uncertain") throw new UserError("Resolve uncertain reminder delivery first.");
     } else await this.assertFuture(model, [index]);
     const turn = assignment(model, index), version = model.versions.at(-1);
-    if (turn.version !== version.id) throw new UserError("Choose a turn after the pending settings change takes effect.");
+    if (!skipCurrent && turn.version !== version.id) throw new UserError("Choose a turn after the pending settings change takes effect.");
     for (const [, record] of await this.storage.list({ prefix: "turn:" })) if (record.index > index || (!skipCurrent && record.index === index)) throw new UserError("A later turn has a delivery record; resolve it first.");
+    if (skipCurrent) return this.shiftCurrent(model, index);
     const eligible = version.rooms.filter(r => !version.excludedIds?.includes(r.id));
     if (roomId && !eligible.some(r => r.id === roomId)) throw new UserError("Choose an available room.");
     const offset = (index - version.baseIndex + (roomId ? 0 : 1)) % eligible.length;
@@ -153,6 +154,40 @@ export class RuntimeRotation {
       suffix.startDate = dateString(dateNumber(turn.dueDate) + intervalDays(version));
     }
     copy.versions.push(suffix); copy.overrides = overrides;
+    return copy;
+  }
+
+  shiftCurrent(model, index) {
+    const copy = structuredClone(model);
+    copy.roomColors = colorMap(model); copy.colorPaletteVersion = 2;
+    copy.versions = copy.versions.filter(v => v.baseIndex < index);
+    if (copy.versions.length) copy.versions.at(-1).endIndex = index - 1;
+    // Dates stay in their original slots. Room sequences move one slot earlier.
+    // Split at both timing boundaries and shifted room-list boundaries so changes
+    // in frequency, membership and availability remain representable indefinitely.
+    const starts = [...new Set([index, ...model.versions.flatMap(v => [v.baseIndex - 1, v.baseIndex])])]
+      .filter(i => i >= index).sort((a, b) => a - b);
+    for (const [n, start] of starts.entries()) {
+      const slot = assignment(model, start), source = assignment(model, start + 1);
+      const timing = model.versions.find(v => v.id === slot.version);
+      const roster = model.versions.find(v => v.id === source.version);
+      const eligible = roster.rooms.filter(r => !roster.excludedIds?.includes(r.id));
+      const first = eligible[(start + 1 - roster.baseIndex) % eligible.length].id;
+      const offset = roster.rooms.findIndex(r => r.id === first);
+      copy.versions.push({ ...structuredClone(timing),
+        id: `v${model.revision + 1}-shift-${n}`, baseIndex: start,
+        endIndex: starts[n + 1] == null ? undefined : starts[n + 1] - 1,
+        startDate: slot.dueDate,
+        rooms: structuredClone([...roster.rooms.slice(offset), ...roster.rooms.slice(0, offset)]),
+        excludedIds: structuredClone(roster.excludedIds),
+      });
+    }
+    copy.overrides = {};
+    for (const [key, room] of Object.entries(model.overrides)) {
+      const i = Number(key);
+      if (i < index) copy.overrides[i] = room;
+      else if (i > index) copy.overrides[i - 1] = room;
+    }
     return copy;
   }
 
