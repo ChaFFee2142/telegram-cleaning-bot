@@ -109,7 +109,8 @@ test("admin menus refuse unrelated groups, expired screens and foreign messages"
   assert.equal(result.status, "ignored");
   f.setTime("2026-11-03T13:00:00Z");
   await f.click(id, "toggle");
-  assert.equal((await f.storage.get(`menu:${id}`)).screen, "admin");
+  assert.equal(await f.storage.get(`menu:${id}`), undefined);
+  assert.ok(f.calls.some(c => c.method === "deleteMessage" && c.payload.message_id === s.messageId));
 });
 
 test("test from group reuses production renderer, posts privately and isolates completions", async () => {
@@ -970,4 +971,48 @@ test("weekday picker uses the current Warsaw Monday-Sunday week, not the draft d
     assert.equal((await f.storage.get("menu:"+id)).draft.startDate,expected);
     assert.equal(await f.storage.get("runtime:v1"),undefined);
   }
+});
+
+test("menu activity renews idle timeout and paused ticks clean expired messages", async () => {
+  const f = setup(false), id = await f.open();
+  f.setTime("2026-11-03T12:25:00Z");
+  await f.click(id, "schedule");
+  f.setTime("2026-11-03T12:40:00Z");
+  await f.menu.cleanupExpired();
+  assert.ok(await f.storage.get(`menu:${id}`));
+  const store = new RotationStore({ storage: f.storage }, { ADMIN_USER_IDS: "17", BOT_ENABLED: "false" });
+  store.engine = f.engine;
+  f.setTime("2026-11-03T12:55:00Z");
+  const response = await store.fetch(new Request("https://internal/tick", { method: "POST", body: JSON.stringify({ payload: {} }) }));
+  assert.equal((await response.json()).status, "disabled");
+  assert.equal(await f.storage.get(`menu:${id}`), undefined);
+  assert.equal(f.calls.filter(c => c.method === "deleteMessage").length, 1);
+});
+
+test("cleanup retries failures and removes dead buttons when deletion is unavailable", async () => {
+  const f = setup(), id = await f.open();
+  const s = await f.storage.get(`menu:${id}`);
+  await f.storage.put(`input:${s.chatId}:${s.owner}`, id);
+  f.setTime("2026-11-03T13:00:00Z");
+  f.engine.telegram = async () => { throw new Error("TELEGRAM_429"); };
+  await f.menu.cleanupExpired();
+  assert.ok(await f.storage.get(`menu:${id}`));
+  f.engine.telegram = async (method, payload) => {
+    if (method === "deleteMessage") throw new Error("TELEGRAM_MESSAGE_CANNOT_DELETE");
+    return f.api(method, payload);
+  };
+  await f.menu.cleanupExpired();
+  assert.deepEqual(f.calls.at(-1).payload.reply_markup.inline_keyboard, []);
+  assert.equal(await f.storage.get(`menu:${id}`), undefined);
+  assert.equal(await f.storage.get(`input:${s.chatId}:${s.owner}`), undefined);
+});
+
+test("opening a replacement cleans expired menus without touching active ones", async () => {
+  const f = setup(), old = await f.open();
+  f.setTime("2026-11-03T12:31:00Z");
+  const fresh = await f.open();
+  assert.equal(await f.storage.get(`menu:${old}`), undefined);
+  assert.ok(await f.storage.get(`menu:${fresh}`));
+  await f.menu.cleanupExpired();
+  assert.equal(f.calls.filter(c => c.method === "deleteMessage").length, 1);
 });

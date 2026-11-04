@@ -31,6 +31,12 @@ export function telegramClient(token, fetcher = fetch) {
     if (body.ok === true && response.ok) return body.result;
     if (method === "editMessageText" && body.error_code === 400 &&
         /message is not modified/i.test(body.description ?? "")) return true;
+    if (body.error_code === 400 && ["deleteMessage", "editMessageText"].includes(method)) {
+      if (/message to (?:delete|edit) not found/i.test(body.description ?? ""))
+        throw new TelegramError("TELEGRAM_MESSAGE_NOT_FOUND", { definitive: true });
+      if (method === "deleteMessage" && /message can't be deleted/i.test(body.description ?? ""))
+        throw new TelegramError("TELEGRAM_MESSAGE_CANNOT_DELETE", { definitive: true });
+    }
     // An explicit 4xx rejection is safe to retry; a timeout or server error isn't.
     const definitive = body.ok === false && body.error_code >= 400 && body.error_code < 500;
     throw new TelegramError(`TELEGRAM_${Number(body.error_code) || response.status}`, {
