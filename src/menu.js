@@ -1,7 +1,7 @@
 import { parseCommand } from "./commands.js";
 import { colorMap, roomLabel, ROOM_COLORS, availableColors } from "./room-colors.js";
 import { assignment, current, nextIndex, dateString, intervalDays, validateVersion, deliveryTarget, warsawInstant } from "./runtime.js";
-import { dateNumber, reminderContent } from "./schedule.js";
+import { dateNumber, reminderContent, dutyRange } from "./schedule.js";
 import { UserError } from "./user-error.js";
 
 export const commands = [
@@ -83,7 +83,7 @@ export class ManagementMenu {
       rows.push([b("Back", "setcolor"), b("Cancel", "cancel")]);
     } else if (s.screen === "admin") {
       text = `🧹 Cleaning Management\n${model.enabled ? "▶️ Reminders enabled" : "⏸ Reminders paused"}`;
-      rows = [[b("📅 Schedule", "schedule"), b("🧪 Test Reminder", "test")],
+      rows = [[b("📅 Schedule", "schedule"), b("🧪 Test Reminder", "test")], [b("📨 Send current reminder now", "sendnow")],
         [b("🔄 Swap Turns", "swap"), b("👥 Manage Rooms", "rooms")],
         [b("🏠 Set current turn", "setcurrent"), b("🔄 Swap current turn", "currentroom")],
         [b("⚙️ Settings", "settings"), b(model.enabled ? "⏸ Pause" : "▶️ Resume", "toggle")],
@@ -373,6 +373,18 @@ export class ManagementMenu {
       s.preview = `Swap current duty?\nNow: ${label(turn)} → ${label(room)}\n${room.dueDate}: ${label(room)} → ${label(turn)}\nStart: ${turn.dueDate}\nOnly these two turns change. The existing reminder will be edited.${record?.completed ? " Its Done status will be cleared, with the previous completion retained in history." : ""}`;
       if (s.setCurrent) s.preview = `Set current duty?\n${label(turn)} → ${label(room)}\nStart: ${turn.dueDate}\nOnly this turn changes. Upcoming turns stay unchanged. The original reminder will be updated.${record?.completed ? " Its Done status will be cleared; the previous completion stays in history." : ""}`;
       s.screen = "confirm";
+    } else if (action === "sendnow") {
+      if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
+      const turn = current(model, this.now());
+      if (!turn) throw new UserError("The rotation has not started yet. Set its start date first.");
+      const record = await this.storage.get(`turn:${turn.index}`);
+      if (record?.status === "uncertain") throw new UserError("The last send may already have arrived. Resolve uncertain delivery before sending again.");
+      const target = record?.messageId ? record.chatId : deliveryTarget(model);
+      if (!/^-?[1-9]\d*$/.test(target ?? "")) throw new UserError("Set a target chat in Settings first.");
+      s.pending = { type: "sendnow", revision: model.revision, index: turn.index,
+        completionRevision: record?.completionRevision ?? 0, completion: JSON.stringify(record?.completed ?? null) };
+      s.preview = `${record?.messageId ? "Refresh the current reminder?" : "Send the current reminder now?"}\n${label(turn)}\n${dutyRange(turn)}\nDestination: ${target}\nStatus: ${record?.completed ? "Done" : "Not marked done"}\n\n${record?.messageId ? "Updates the existing message without posting a duplicate." : "Posts one reminder immediately."} Completion and turn order stay unchanged. Automatic reminders stay ${model.enabled ? "enabled" : "paused"}.`;
+      s.screen = "confirm";
     } else if (action === "reopen") {
       if (s.screen !== "admin") throw new UserError("Open the Admin menu first.");
       const turn = current(model, this.now());
@@ -488,7 +500,7 @@ export class ManagementMenu {
       s.pending = { type: "migration", reset, revision: model.revision, draft: structuredClone(s.draft) };
       const nextDates = Array.from({ length: 4 }, (_, i) => assignment(proposed, s.draft.baseIndex + i).dueDate).join(", ");
       s.preview = `Confirm schedule change?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Europe/Warsaw\nEvery ${intervalDays(s.draft)} calendar day(s)\nNext dates: ${nextDates}\nTarget (new sends, immediately): ${s.draft.chatId}\nAlready-sent reminders stay in their original chat.\nOrder: ${s.draft.rooms.map(r => label(r)).join(" → ")}\n\n${removed.length ? `Removed from future rotation: ${removed.map(r => label(r)).join(", ")}\n` : ""}${swaps ? `${swaps} future swapped assignments will be cleared.\n` : ""}Existing turn records stay unchanged. This replaces any pending future schedule.${current(proposed, this.now())?.version === proposed.versions.at(-1).id ? " The new first turn is already due. If reminders are enabled, the next automatic check will send it; otherwise it waits until you resume." : " The current turn lasts until this new start."}`;
-      if (reset) s.preview = `${restartForDate && !s.reset ? "This date overlaps the current duty. Applying it starts a new rotation without rewriting old records.\n\n" : ""}Start a fresh rotation?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Warsaw\nEvery ${intervalDays(s.draft)} days\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => label(r)).join(" → ")}\nDates: ${nextDates}\n\nReminders will PAUSE. The new rotation supersedes the current duty at the selected start and clears future swaps. Existing messages and completion history are retained. Resume when ready; a new reminder may be sent even if the old duty was already delivered.`;
+      if (reset) s.preview = `${restartForDate && !s.reset ? "This date overlaps the current duty. Applying it starts a new rotation without rewriting old records.\n\n" : ""}Start a fresh rotation?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Warsaw\nEvery ${intervalDays(s.draft)} days\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => label(r)).join(" → ")}\nDates: ${nextDates}\n\nReminders will PAUSE. The new rotation supersedes the current duty at the selected start and clears future swaps. Old reminders are marked replaced when the fresh rotation starts; completion history is retained. Use Send current reminder now, or Resume when ready; a new reminder may be sent even if the old duty was already delivered.`;
       s.screen = "confirm";
     } else if (action === "changes") s.screen = "changes";
     else if (action === "undo") {
@@ -502,6 +514,34 @@ export class ManagementMenu {
       if (s.pending.revision !== model.revision) throw new UserError("The rotation changed after this preview. Open a fresh menu.");
       let next = structuredClone(model), audit, extra = {};
       const p = s.pending;
+      if (p.type === "sendnow") {
+        if (current(model, this.now())?.index !== p.index) throw new UserError("The current duty changed. Preview the reminder again.");
+        const record = await this.storage.get(`turn:${p.index}`);
+        if ((record?.completionRevision ?? 0) !== p.completionRevision || JSON.stringify(record?.completed ?? null) !== p.completion)
+          throw new UserError("Completion changed. Preview the reminder again.");
+        if (record?.status === "uncertain") throw new UserError("The last send may already have arrived. Resolve uncertain delivery first.");
+        if (record?.retryAt > this.now().getTime()) throw new UserError("Telegram requested a delay. Please try again shortly.");
+        // Consume confirmation before the network call; the delivery record also
+        // protects against other menus, scheduler races and uncertain responses.
+        s.screen = "notice"; s.pending = undefined;
+        s.notice = "Reminder request saved. Open Send current reminder now to check or retry.";
+        await this.storage.put({ [`menu:${s.id}`]: s, [`audit:${this.id()}`]: {
+          type: "reminder", description: "Requested current reminder", actor: s.owner,
+          at: this.now().toISOString(), revision: model.revision, index: p.index,
+        } });
+        try {
+          await this.engine.bindConfig();
+          const result = await this.engine.deliverCurrent({ refresh: true, expectedIndex: p.index });
+          s.notice = result.status === "updated" ? "✅ Current reminder refreshed. No duplicate was posted." : "✅ Current reminder sent.";
+          await this.engine.repairReplaced();
+        } catch {
+          const saved = await this.storage.get(`turn:${p.index}`);
+          s.notice = saved?.status === "uncertain"
+            ? "Could not confirm delivery. Check Telegram first; automatic resending is blocked to avoid duplicates. Resolve the uncertain delivery before retrying."
+            : "Could not send or refresh the reminder. Completion and schedule are unchanged. Open Send current reminder now to retry.";
+        }
+        return;
+      }
       if (p.type === "enabled") {
         if (p.enabled) validateVersion(model.versions.at(-1));
         next.enabled = p.enabled; audit = { type: "enabled", description: p.enabled ? "Resumed reminders" : "Paused reminders" };
@@ -578,12 +618,23 @@ export class ManagementMenu {
         audit = { type: "reopen", description: "Reopened current cleaning duty", index: p.index, previous };
       } else if (p.type === "migration") {
         next = await this.engine.runtime.migrate(model, p.draft, p.reset);
+        const previous = current(model, this.now());
+        const previousRecord = previous && await this.storage.get(`turn:${previous.index}`);
+        if (previousRecord && (p.reset || previousRecord.replacedBy?.at > this.now().getTime())) {
+          const changed = structuredClone(previousRecord);
+          if (p.reset) {
+            changed.replacedBy = { index: p.draft.baseIndex, at: warsawInstant(p.draft.startDate, p.draft.hour, p.draft.minute) };
+            extra[`retire:${previous.index}`] = changed.replacedBy.at;
+          } else delete changed.replacedBy;
+          extra[`turn:${previous.index}`] = changed;
+        }
         audit = { type: "migration", description: `${p.reset ? "Started fresh rotation (paused)" : "Future schedule revised"} from ${p.draft.startDate} ${timeText(p.draft)}`, previousVersions: model.versions, previousOverrides: model.overrides, nextVersions: next.versions };
       } else throw new UserError("Unknown change. Open a fresh menu.");
       next.revision++;
       s.screen = "notice"; s.notice = `✅ ${audit.description}.`; s.pending = s.draft = undefined;
       // One atomic Durable Object storage write: state, audit and consumed confirmation.
       await this.storage.put({ "runtime:v1": next, [`audit:${this.id()}`]: { ...audit, actor: s.owner, at: this.now().toISOString(), revision: next.revision }, [`menu:${s.id}`]: s, ...extra });
+      if (p.type === "migration") await this.engine.repairReplaced();
       if (p.type === "colors") {
         const turn = current(next, this.now());
         const record = turn && await this.storage.get(`turn:${turn.index}`);

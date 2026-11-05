@@ -103,6 +103,7 @@ export class RotationStore {
     if (path === "/tick") {
       await admin.cleanupExpired();
       await admin.repairTests();
+      await this.engine.repairReplaced();
       if (this.engine.runtime ? !(await this.engine.runtime.read()).enabled : this.env.BOT_ENABLED !== "true") return json({ status: "disabled" });
       return json(await this.engine.tick());
     }

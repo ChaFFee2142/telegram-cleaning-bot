@@ -532,12 +532,12 @@ test("start fresh requires confirmation, preserves history, pauses and uses new 
   assert.equal(model.enabled, false);
   assert.equal(current(model, f.engine.now()).index, 1);
   assert.equal(current(model, f.engine.now()).room, "Vladimir");
-  assert.deepEqual(await f.storage.get("turn:0"), old);
+  assert.deepEqual(await f.storage.get("turn:0"), { ...old, replacedBy: { index: 1, at: current(model, f.engine.now()).dueAt } });
   await f.engine.tick(); assert.equal(await f.storage.get("turn:1"), undefined);
   await f.click(id, "admin"); await f.click(id, "toggle"); await f.click(id, "confirm");
   await f.engine.tick(); assert.ok((await f.storage.get("turn:1")).messageId);
   assert.equal((await f.engine.tick()).status, "already_sent");
-  assert.deepEqual(await f.storage.get("turn:0"), old);
+  assert.deepEqual(await f.storage.get("turn:0"), { ...old, replacedBy: { index: 1, at: current(model, f.engine.now()).dueAt } });
 });
 
 
@@ -866,7 +866,7 @@ test("Settings backdating into the current duty offers a confirmed restart inste
   await f.click(id,"settings");await f.click(id,"date");await f.input(id,"2026-11-08");await f.click(id,"preview");await f.click(id,"confirm");
   const after=await f.engine.runtime.read();
   assert.equal(after.enabled,false);assert.equal(current(after,f.engine.now()).dueDate,"2026-11-08");assert.equal(current(after,f.engine.now()).index,1);
-  assert.deepEqual(await f.storage.get("turn:0"),record);
+  assert.deepEqual(await f.storage.get("turn:0"), { ...record, replacedBy: { index: 1, at: current(after, f.engine.now()).dueAt } });
   await f.engine.tick();assert.equal(await f.storage.get("turn:1"),undefined);
 });
 
@@ -1080,4 +1080,149 @@ test("dev bot accepts its addressed commands and ignores the production username
   assert.equal(f.calls.length, 0);
   await send("/menu@cleaning_dev_bot", 2);
   assert.equal(f.calls.filter(c => c.method === "sendMessage").length, 1);
+});
+
+test("send now confirms once, works paused, and refreshes without losing Done or posting duplicates", async () => {
+  const f = setup(false); f.setTime("2026-11-09T12:00:00Z");
+  const id = await f.open(), before = await f.engine.runtime.read();
+  await f.click(id, "sendnow", undefined, 99);
+  assert.equal((await f.storage.get(`menu:${id}`)).screen, "admin");
+  await f.click(id, "sendnow");
+  assert.match((await f.storage.get(`menu:${id}`)).preview, /Destination: -100123/);
+  assert.equal(await f.storage.get("turn:0"), undefined);
+  await f.click(id, "cancel");
+  assert.equal(await f.storage.get("turn:0"), undefined);
+  await f.click(id, "sendnow");
+  const rev = (await f.storage.get(`menu:${id}`)).rev;
+  await f.click(id, "confirm"); await f.click(id, "confirm", undefined, 17, rev);
+  let record = await f.storage.get("turn:0");
+  assert.ok(record.messageId);
+  assert.deepEqual(await f.engine.runtime.read(), before);
+  await f.engine.callback({ id: "done", data: `done:0:${record.nonce}`, from: { id: 17, first_name: "Tester" }, message: { chat: f.group, message_id: record.messageId } });
+  record = await f.storage.get("turn:0");
+  const sends = f.calls.filter(c => c.method === "sendMessage").length;
+  await f.click(id, "admin"); await f.click(id, "sendnow"); await f.click(id, "confirm");
+  assert.deepEqual(await f.storage.get("turn:0"), record);
+  assert.equal(f.calls.filter(c => c.method === "sendMessage").length, sends);
+  assert.equal((await f.engine.runtime.read()).enabled, false);
+  assert.ok(f.calls.some(c => c.method === "editMessageText" && c.payload.message_id === record.messageId && c.payload.reply_markup.inline_keyboard[0][0].text === "↩️ Undo Done"));
+});
+
+test("send now refuses future duties, changed completions and cutovers", async () => {
+  const f = setup(false), early = await f.open();
+  await f.click(early, "sendnow");
+  assert.match((await f.storage.get(`menu:${early}`)).error, /not started/);
+  f.setTime("2026-11-09T12:00:00Z");
+  const id = await f.open(); await f.click(id, "sendnow");
+  await f.engine.deliverCurrent();
+  const record = await f.storage.get("turn:0");
+  record.completed = { userId: "17", name: "Tester", at: f.engine.now().toISOString() };
+  await f.storage.put("turn:0", record);
+  await f.click(id, "confirm");
+  assert.match((await f.storage.get(`menu:${id}`)).error, /Completion changed/);
+  f.setTime("2026-11-16T08:59:00Z");
+  const cutover = await f.open(); await f.click(cutover, "sendnow");
+  f.setTime("2026-11-16T09:00:00Z"); await f.click(cutover, "confirm");
+  assert.match((await f.storage.get(`menu:${cutover}`)).error, /current duty changed/);
+  assert.equal(await f.storage.get("turn:1"), undefined);
+});
+
+test("uncertain manual send is not repeated by another confirmation or scheduler", async () => {
+  const f = setup(true); f.setTime("2026-11-09T12:00:00Z");
+  const a = await f.open(), b = await f.open();
+  await f.click(a, "sendnow"); await f.click(b, "sendnow");
+  let attempts = 0;
+  f.engine.telegram = async (method, payload) => {
+    if (method === "sendMessage") { attempts++; throw new Error("TELEGRAM_DELIVERY_UNKNOWN"); }
+    return f.api(method, payload);
+  };
+  await f.click(a, "confirm"); await f.click(b, "confirm");
+  assert.equal((await f.storage.get("turn:0")).status, "uncertain");
+  assert.match((await f.storage.get(`menu:${a}`)).notice, /Check Telegram first/);
+  await assert.rejects(f.engine.tick(), /DELIVERY_UNKNOWN/);
+  assert.equal(attempts, 1);
+});
+
+test("fresh start retires old reminder immediately while paused and preserves its completion", async () => {
+  const f = setup(true); f.setTime("2026-11-09T12:00:00Z"); await f.engine.tick();
+  const old = await f.storage.get("turn:0");
+  old.completed = { userId: "17", name: "Tester", at: f.engine.now().toISOString() };
+  await f.storage.put("turn:0", old);
+  const id = await f.open(); await f.click(id, "reset"); await f.click(id, "preview"); await f.click(id, "confirm");
+  const edit = f.calls.find(c => c.method === "editMessageText" && c.payload.message_id === old.messageId && c.payload.text.includes("Replaced reminder"));
+  assert.ok(edit); assert.deepEqual(edit.payload.reply_markup.inline_keyboard, []);
+  const result = await f.engine.callback({ id: "old", data: `undo:0:${old.nonce}:0`, from: { id: 17 }, message: { chat: f.group, message_id: old.messageId } });
+  assert.equal(result.status, "replaced");
+  assert.deepEqual((await f.storage.get("turn:0")).completed, old.completed);
+  await f.click(id, "admin"); await f.click(id, "sendnow"); await f.click(id, "confirm");
+  assert.ok((await f.storage.get("turn:1")).messageId);
+  assert.equal((await f.engine.runtime.read()).enabled, false);
+});
+
+test("future reset retires buttons only when effective and retries failed edits while paused", async () => {
+  const f = setup(true); f.setTime("2026-11-09T12:00:00Z"); await f.engine.tick();
+  const old = await f.storage.get("turn:0"), id = await f.open();
+  await f.click(id, "reset"); await f.click(id, "date"); await f.input(id, "2026-11-10");
+  await f.click(id, "preview"); await f.click(id, "confirm");
+  assert.equal(f.calls.some(c => c.payload.text?.includes("Replaced reminder")), false);
+  f.setTime("2026-11-10T09:00:00Z");
+  f.engine.telegram = async (method, payload) => {
+    if (method === "editMessageText" && payload.message_id === old.messageId) throw new Error("TELEGRAM_429");
+    return f.api(method, payload);
+  };
+  const store = new RotationStore({ storage: f.storage }, { ADMIN_USER_IDS: "17", BOT_ENABLED: "false" }); store.engine = f.engine;
+  const tick = () => store.fetch(new Request("https://internal/tick", { method: "POST", body: JSON.stringify({ payload: {} }) }));
+  await tick(); assert.ok(await f.storage.get("retire:0"));
+  f.engine.telegram = f.api;
+  const result = await tick(); assert.equal((await result.json()).status, "disabled");
+  assert.equal(await f.storage.get("retire:0"), undefined);
+  assert.ok(f.calls.some(c => c.payload.message_id === old.messageId && c.payload.text?.includes("Replaced reminder")));
+});
+
+test("scheduler delivery between preview and confirmation refreshes the one existing message", async () => {
+  const f = setup(true); f.setTime("2026-11-09T12:00:00Z");
+  const id = await f.open(); await f.click(id, "sendnow");
+  await f.engine.tick();
+  const record = await f.storage.get("turn:0"), sends = f.calls.filter(c => c.method === "sendMessage").length;
+  await f.click(id, "confirm");
+  assert.equal(f.calls.filter(c => c.method === "sendMessage").length, sends);
+  assert.equal((await f.storage.get("turn:0")).messageId, record.messageId);
+});
+
+test("rejected manual delivery respects retry delay and a failed refresh can be retried", async () => {
+  const f = setup(false); f.setTime("2026-11-09T12:00:00Z");
+  const id = await f.open(); await f.click(id, "sendnow");
+  f.engine.telegram = async (method, payload) => {
+    if (method === "sendMessage") throw Object.assign(new Error("TELEGRAM_429"), { definitive: true, retryAfter: 120 });
+    return f.api(method, payload);
+  };
+  await f.click(id, "confirm");
+  assert.equal((await f.storage.get("turn:0")).status, "rejected");
+  await f.click(id, "admin"); await f.click(id, "sendnow"); await f.click(id, "confirm");
+  assert.match((await f.storage.get(`menu:${id}`)).error, /delay/);
+  f.setTime("2026-11-09T12:03:00Z"); f.engine.telegram = f.api;
+  await f.click(id, "sendnow"); await f.click(id, "confirm");
+  const record = await f.storage.get("turn:0"), sends = f.calls.filter(c => c.method === "sendMessage").length;
+  f.engine.telegram = async (method, payload) => {
+    if (method === "editMessageText" && payload.message_id === record.messageId) throw new Error("TELEGRAM_500");
+    return f.api(method, payload);
+  };
+  await f.click(id, "admin"); await f.click(id, "sendnow"); await f.click(id, "confirm");
+  assert.equal(await f.storage.get("dirty:0"), 0);
+  f.engine.telegram = f.api;
+  await f.click(id, "admin"); await f.click(id, "sendnow"); await f.click(id, "confirm");
+  assert.equal(await f.storage.get("dirty:0"), undefined);
+  assert.equal(f.calls.filter(c => c.method === "sendMessage").length, sends);
+});
+
+test("replacing a pending fresh start with normal settings keeps the existing duty active", async () => {
+  const f = setup(true); f.setTime("2026-11-09T12:00:00Z"); await f.engine.tick();
+  const id = await f.open(); await f.click(id, "reset"); await f.click(id, "date"); await f.input(id, "2026-11-10");
+  await f.click(id, "preview"); await f.click(id, "confirm");
+  await f.click(id, "admin"); await f.click(id, "settings"); await f.click(id, "date"); await f.input(id, "2026-11-11");
+  await f.click(id, "preview"); await f.click(id, "confirm");
+  assert.equal((await f.storage.get("turn:0")).replacedBy, undefined);
+  f.setTime("2026-11-10T12:00:00Z"); await f.engine.repairReplaced();
+  assert.equal(f.calls.some(c => c.payload.text?.includes("Replaced reminder")), false);
+  assert.equal(await f.storage.get("retire:0"), undefined);
 });

@@ -24,11 +24,24 @@ export class RotationEngine {
       try { await this.edit(await this.storage.get(`turn:${index}`)); }
       catch { failedEdits++; }
     }
+    return this.deliverCurrent({ failedEdits });
+  }
+
+  async deliverCurrent({ failedEdits = 0, refresh = false, expectedIndex } = {}) {
     const turn = await this.currentAssignment();
+    if (expectedIndex !== undefined && turn?.index !== expectedIndex) throw new Error("CURRENT_DUTY_CHANGED");
     if (!turn) return { status: "not_started", failedEdits };
     let record = await this.storage.get(`turn:${turn.index}`);
     if (record?.status === "uncertain") throw new Error(`DELIVERY_UNKNOWN_TURN_${turn.index}`);
     if (record?.messageId) {
+      if (refresh) {
+        // Preserve destination, completion and callback identity of an existing message.
+        record = { ...record, dueDate: turn.dueDate, endDate: turn.endDate,
+          dueAt: turn.dueAt, endAt: turn.endAt, frequencyWeeks: turn.frequencyWeeks };
+        await this.storage.put({ [`turn:${turn.index}`]: record, [`dirty:${turn.index}`]: turn.index });
+        await this.edit(record);
+        return { status: "updated", turn };
+      }
       if (failedEdits) throw new Error("MESSAGE_EDIT_PENDING");
       return { status: "already_sent", turn, failedEdits };
     }
@@ -125,6 +138,15 @@ export class RotationEngine {
       await this.answer(query, "This button does not match a saved duty.");
       return { status: "ignored" };
     }
+    if (record.replacedBy && record.replacedBy.at <= this.now().getTime()) {
+      if (!record.messageId) {
+        record.messageId = query.message.message_id; record.status = "sent";
+        await this.storage.put({ [`turn:${index}`]: record, [`retire:${index}`]: record.replacedBy.at });
+      }
+      await this.answer(query, "This reminder was replaced by a fresh rotation.");
+      await this.edit(record);
+      return { status: "replaced" };
+    }
     if (match[1] === "undo") {
       if (!record.completed) {
         await this.answer(query, "This duty is already pending.");
@@ -158,9 +180,26 @@ export class RotationEngine {
   async edit(record) {
     if (!record?.messageId) return;
     await this.telegram("editMessageText", {
-      chat_id: record.chatId, message_id: record.messageId, ...reminderContent(record),
+      chat_id: record.chatId, message_id: record.messageId, ...reminderContent({ ...record, superseded: !!record.replacedBy && record.replacedBy.at <= this.now().getTime() }),
     });
     await this.storage.delete(`dirty:${record.index}`);
+    if (record.replacedBy && record.replacedBy.at <= this.now().getTime()) await this.storage.delete(`retire:${record.index}`);
+  }
+
+  async repairReplaced() {
+    for (const [key, at] of await this.storage.list({ prefix: "retire:" })) {
+      if (at > this.now().getTime()) continue;
+      const record = await this.storage.get(`turn:${key.slice(7)}`);
+      if (!record?.replacedBy || !record.messageId) { await this.storage.delete(key); continue; }
+      try { await this.edit(record); }
+      catch (error) {
+        if (error.message === "TELEGRAM_MESSAGE_NOT_FOUND") {
+          await this.storage.delete(key);
+          await this.storage.delete(`dirty:${record.index}`);
+        }
+        // Other failures remain queued for the next check, even while paused.
+      }
+    }
   }
 
   async status() {

@@ -14,6 +14,7 @@ Send `/menu` in the target group or privately to the bot, then select **Admin**.
 | --- | --- |
 | 📅 Schedule | View current completion and the next four assignments |
 | 🧪 Test Reminder | Send a production-format reminder to **your private chat only** |
+| 📨 Send current reminder now | Confirm an immediate send or refresh of the current reminder, even while paused |
 | 🔄 Swap Turns | Select two of the next eight turns, preview, then confirm |
 | 👥 Manage Rooms | Rename, move up/down, add or remove future rooms |
 | ⚙️ Settings | Change start weekday, Warsaw time, 1–365 day frequency, start date and target chat |
@@ -330,7 +331,7 @@ No credentials are included. `.env`, `.dev.vars`, dependencies, local runtime da
 
 After pressing **✅ Done**, the same reminder shows **↩️ Undo Done**. Anyone in the original reminder chat can undo it. Private test reminders remain restricted to their owner. Undo restores the original pending reminder and Done button without sending another message or changing the rotation. Live reversals retain the previous completion in a separate history record. Old button deliveries cannot reverse a newer completion. Private test reminders support the same flow and remain isolated. For a previously completed message without buttons, an admin can use **Admin → Reopen current duty → Confirm** to restore Done on the original message. This also works while paused.
 
-**Admin → Start fresh** opens a new schedule draft with the saved rooms, frequency and destination. Edit its date, time, interval and room order, then preview and confirm. This supersedes the current rotation at the chosen start, clears future swaps, and pauses reminders. Historical records and original messages are retained; their buttons affect only their original duties. Resume when ready. A new current duty receives its own reminder, so starting fresh can intentionally create a new reminder for the same calendar period. Cancellation leaves everything unchanged.
+**Admin → Start fresh** opens a new schedule draft with the saved rooms, frequency and destination. Edit its date, time, interval and room order, then preview and confirm. This supersedes the current rotation at the chosen start, clears future swaps, and pauses reminders. Historical records and completion details are retained. When the fresh rotation starts, the previous reminder is labeled replaced and its buttons are disabled. Resume when ready. A new current duty receives its own reminder, so starting fresh can intentionally create a new reminder for the same calendar period. Cancellation leaves everything unchanged.
 
 ### Change the current room
 
@@ -397,3 +398,12 @@ Start the test bot privately, then use `/admin`. Reminders initially remain paus
 For automatic dev deployments, connect the separate `telegram-cleaning-bot-dev` Worker to this repository in Cloudflare Workers Builds. Select production branch `dev`, deploy command `npm run deploy:dev`, and disable builds from other branches. Keep the existing live Worker's production branch at `main` with other-branch builds disabled. Until that separate build connection is configured, deploy dev explicitly with `npm run deploy:dev`.
 
 Local commands `npm run dev`, `npm run check:dev`, and `npm run admin:dev` use the dev environment. The existing `npm run deploy` and `npm run admin` still target production.
+
+
+### Send the current reminder immediately
+
+Use **Admin → Send current reminder now → Confirm**. The preview shows the person, date range, destination, and Done status. An unsent current duty is posted immediately; an already-posted reminder is refreshed in place, retaining its destination, completion and buttons. This does not change turn order or enable automatic reminders. A future rotation must start before its reminder can be sent. A deleted existing message is not silently reposted.
+
+After **Start fresh**, you can use this button without Resume or waiting for cron. The superseded reminder is labeled **Replaced reminder** and its Done/Undo buttons are removed when the new rotation takes effect. Completion history stays saved. Failed retirement edits retry on scheduled checks even while reminders are paused; old callbacks are rejected immediately once the replacement is effective.
+
+Confirmations recheck the current turn, schedule revision and completion. Repeated clicks and scheduler overlap reuse the same saved delivery record. If Telegram may have accepted a send but its response is lost, the bot blocks further sends until that uncertain delivery is resolved; explicit rejections can be retried after Telegram's delay. Refreshing an existing message does not bump it to the bottom of the chat or send a new notification.

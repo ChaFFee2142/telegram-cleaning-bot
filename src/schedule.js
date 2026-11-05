@@ -55,6 +55,10 @@ export function messageText(record) {
 
 // One renderer for both production and private tests, including completed edits.
 export function reminderContent(record, callbackData) {
+  if (record.superseded) return {
+    text: `🗂 Replaced reminder\n\n${record.color ?? "🏠"} ${record.room}\n${dutyRange(record)}\n\nA fresh rotation replaced this duty. Use the current reminder.${record.completed ? `\n\nPreviously completed by ${record.completed.name} at ${record.completed.at}.` : ""}`,
+    reply_markup: { inline_keyboard: [] },
+  };
   const revision = record.completionRevision ?? 0;
   const action = record.completed ? "undo" : "done";
   callbackData ??= record.testId ? `test${action}:${record.testId}:${revision}` : `${action}:${record.index}:${record.nonce}:${revision}`;
