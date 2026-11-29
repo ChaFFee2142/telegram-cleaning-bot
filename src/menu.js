@@ -1,5 +1,5 @@
 import { colorMap, roomLabel, ROOM_COLORS, availableColors } from "./room-colors.js";
-import { assignment, current, nextIndex, dateString, intervalDays, validateVersion, deliveryTarget, warsawInstant } from "./runtime.js";
+import { assignment, current, nextIndex, dateString, intervalDays, validateVersion, deliveryTarget, warsawInstant, splitWeek, frequencyLabel, alignSplitStart } from "./runtime.js";
 import { dateNumber, reminderContent } from "./schedule.js";
 import { UserError } from "./user-error.js";
 
@@ -130,8 +130,8 @@ export class ManagementMenu {
       rows = [[b("✏️ Rename", "rename")], [b("↑ Move up", "up"), b("↓ Move down", "down")],
         [b("Remove room", "remove")], [b("Back", "roomlist"), b("Cancel", "cancel")]];
     } else if (s.screen === "settings") {
-      const v = s.draft;
-      text = `${s.reset ? "🆕 Start fresh (reminders will pause)" : "⚙️ Schedule settings"}${s.reset ? "\nStarting room: " + label(v.rooms.find(r => !v.excludedIds?.includes(r.id))) : ""}\nStart: ${v.startDate} (${DAYS[new Date(v.startDate + "T00:00:00Z").getUTCDay()]})\nTime: ${timeText(v)} Europe/Warsaw\nFrequency: every ${intervalDays(v)} calendar day(s)${intervalDays(v) === 7 ? " (weekly)" : ""}\nTarget: ${v.chatId || "not set"}\nReminders: ${model.enabled ? "enabled" : "paused"}${intervalDays(v) % 7 ? "\nThe weekday changes each turn; the Warsaw time stays the same." : ""}`;
+      const v = alignSplitStart(s.draft);
+      text = `${s.reset ? "🆕 Start fresh (reminders will pause)" : "⚙️ Schedule settings"}${s.reset ? "\nStarting room: " + label(v.rooms.find(r => !v.excludedIds?.includes(r.id))) : ""}\nStart: ${v.startDate} (${DAYS[new Date(v.startDate + "T00:00:00Z").getUTCDay()]})\nTime: ${timeText(v)} Europe/Warsaw\nFrequency: ${frequencyLabel(v)}\nTarget: ${v.chatId || "not set"}\nReminders: ${model.enabled ? "enabled" : "paused"}${!splitWeek(v) && intervalDays(v) % 7 ? "\nThe weekday changes each turn; the Warsaw time stays the same." : ""}`;
       rows = [[b("Start weekday", "weekday"), b("Time", "time")], [b("Frequency", "frequency"), b("Start date", "date")],
         [b("Target chat", "target"), b("Edit draft rooms", "roomlist")], [b("Preview changes", "preview")], [b("Back", "admin"), b("Cancel", "cancel")]];
       if (s.reset) {
@@ -154,7 +154,7 @@ export class ManagementMenu {
       rows = [[b("Daily", "period", 1), b("Every 3 days", "period", 3)],
         [b("Every 5 days", "period", 5), b("Weekly (7 days)", "period", 7)],
         [b("Every 2 weeks", "period", 14), b("Every 4 weeks", "period", 28)],
-        [b("Custom days…", "days")], [b("Back", "settinglist"), b("Cancel", "cancel")]];
+        [b("Mon–Thu / Fri–Sun", "weeksplit", 4)], [b("Mon–Wed / Thu–Sun", "weeksplit", 3)], [b("Custom days…", "days")], [b("Back", "settinglist"), b("Cancel", "cancel")]];
     } else if (s.screen === "weekday") {
       text = "Choose a day in the current week (Monday–Sunday). Monday selects this week’s Monday. Later turns follow the selected days interval.";
       rows = [1,2,3,4,5,6,0].map(i => [b(DAYS[i], "day", i)]);
@@ -424,9 +424,13 @@ export class ManagementMenu {
     } else if (action === "frequency") {
       if (s.screen !== "settings") throw new UserError("Open Settings first.");
       s.screen = "frequency";
+    } else if (action === "weeksplit") {
+      if (s.screen !== "frequency" || ![3,4].includes(+arg)) throw new UserError("Choose a displayed split-week option.");
+      s.draft.weekSplit = +arg; alignSplitStart(s.draft); s.screen = "settings";
+      s.error = "Start aligned to the beginning of its calendar block. Review the date and preview before confirming.";
     } else if (action === "period") {
       if (s.screen !== "frequency" || ![1, 3, 5, 7, 14, 28].includes(+arg)) throw new UserError("Choose a displayed interval.");
-      s.draft.intervalDays = Number(arg); delete s.draft.weeks; s.screen = "settings";
+      s.draft.intervalDays = Number(arg); delete s.draft.weeks; delete s.draft.weekSplit; s.screen = "settings";
     } else if (action === "days") {
       if (s.screen !== "frequency") throw new UserError("Open Frequency first.");
       await this.ask(s, "days", "Reply with the number of calendar days between turns (1–365), for example 3 or 10.");
@@ -452,8 +456,8 @@ export class ManagementMenu {
       const swaps = Object.keys(model.overrides).filter(i => +i >= s.draft.baseIndex).length;
       s.pending = { type: "migration", reset, revision: model.revision, draft: structuredClone(s.draft) };
       const nextDates = Array.from({ length: 4 }, (_, i) => assignment(proposed, s.draft.baseIndex + i).dueDate).join(", ");
-      s.preview = `Confirm schedule change?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Europe/Warsaw\nEvery ${intervalDays(s.draft)} calendar day(s)\nNext dates: ${nextDates}\nTarget (new sends, immediately): ${s.draft.chatId}\nAlready-sent reminders stay in their original chat.\nOrder: ${s.draft.rooms.map(r => label(r)).join(" → ")}\n\n${removed.length ? `Removed from future rotation: ${removed.map(r => label(r)).join(", ")}\n` : ""}${swaps ? `${swaps} future swapped assignments will be cleared.\n` : ""}Existing turn records stay unchanged. This replaces any pending future schedule.${current(proposed, this.now())?.version === proposed.versions.at(-1).id ? " The new first turn is already due. If reminders are enabled, the next automatic check will send it; otherwise it waits until you resume." : " The current turn lasts until this new start."}`;
-      if (reset) s.preview = `${restartForDate && !s.reset ? "This date overlaps the current duty. Applying it starts a new rotation without rewriting old records.\n\n" : ""}Start a fresh rotation?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Warsaw\nEvery ${intervalDays(s.draft)} days\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => label(r)).join(" → ")}\nDates: ${nextDates}\n\nReminders will PAUSE. The new rotation supersedes the current duty at the selected start and clears future swaps. Existing messages and completion history are retained. Resume when ready; a new reminder may be sent even if the old duty was already delivered.`;
+      s.preview = `Confirm schedule change?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Europe/Warsaw\nFrequency: ${frequencyLabel(s.draft)}\nNext dates: ${nextDates}\nTarget (new sends, immediately): ${s.draft.chatId}\nAlready-sent reminders stay in their original chat.\nOrder: ${s.draft.rooms.map(r => label(r)).join(" → ")}\n\n${removed.length ? `Removed from future rotation: ${removed.map(r => label(r)).join(", ")}\n` : ""}${swaps ? `${swaps} future swapped assignments will be cleared.\n` : ""}Existing turn records stay unchanged. This replaces any pending future schedule.${current(proposed, this.now())?.version === proposed.versions.at(-1).id ? " The new first turn is already due. If reminders are enabled, the next automatic check will send it; otherwise it waits until you resume." : " The current turn lasts until this new start."}`;
+      if (reset) s.preview = `${restartForDate && !s.reset ? "This date overlaps the current duty. Applying it starts a new rotation without rewriting old records.\n\n" : ""}Start a fresh rotation?\nStart: ${s.draft.startDate} ${timeText(s.draft)} Warsaw\nFrequency: ${frequencyLabel(s.draft)}\nTarget: ${s.draft.chatId}\nOrder: ${s.draft.rooms.map(r => label(r)).join(" → ")}\nDates: ${nextDates}\n\nReminders will PAUSE. The new rotation supersedes the current duty at the selected start and clears future swaps. Existing messages and completion history are retained. Resume when ready; a new reminder may be sent even if the old duty was already delivered.`;
       s.screen = "confirm";
     } else if (action === "changes") s.screen = "changes";
     else if (action === "undo") {
@@ -600,10 +604,10 @@ export class ManagementMenu {
       else if (s.input === "frequency") {
         // Retain the meaning of a weeks prompt opened before this release.
         if (!/^(?:[1-9]|1[0-2])$/.test(text)) throw new UserError("Enter a whole number from 1 to 12.");
-        s.draft.weeks = Number(text); s.screen = "settings";
+        s.draft.weeks = Number(text); delete s.draft.weekSplit; s.screen = "settings";
       } else if (s.input === "days") {
         if (!/^\d{1,3}$/.test(text) || Number(text) < 1 || Number(text) > 365) throw new UserError("Enter a whole number from 1 to 365 days.");
-        s.draft.intervalDays = Number(text); delete s.draft.weeks; s.screen = "settings";
+        s.draft.intervalDays = Number(text); delete s.draft.weeks; delete s.draft.weekSplit; s.screen = "settings";
       }
     } catch (error) {
       if (!(error instanceof UserError) && error.message !== "Invalid start date") throw error;

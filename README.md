@@ -365,3 +365,9 @@ In **Admin → Start fresh → Starting room**, choose where the fresh cycle beg
 Fresh reset includes seven quick-date buttons for the previous seven calendar days (yesterday back through seven days ago), labeled with weekday and date. They recalculate in Warsaw time whenever the settings screen renders; **Refresh dates** refreshes them explicitly. Selecting one only changes the draft; Preview and Confirm are still required. Existing period validation still applies.
 
 **Start weekday** selects that day in the current Warsaw calendar week, Monday through Sunday, independent of the existing draft date. Choosing Monday on Thursday or Sunday selects the preceding Monday; choosing Monday on Monday selects today. Sunday selects the end of the current week. The result remains a draft until confirmation.
+
+### Split the calendar week
+
+**Admin → Settings → Frequency** now offers **Mon–Thu / Fri–Sun** and **Mon–Wed / Thu–Sun**, alongside fixed calendar-day intervals. Handover happens Monday plus Friday or Thursday, respectively, at the configured Warsaw time. Each block advances one room. Start dates align back to the beginning of their block, visible before confirmation; a backdated overlapping change uses the existing explicit restart confirmation. DST preserves the selected local time. Skip/insert shift assignments while keeping block boundaries fixed. Four rooms get equal numbers of duties, but without swaps some rooms consistently receive the longer block. Existing schedules are unchanged until confirmation.
+
+Skip current also works across pending schedule versions: rooms advance while each version’s dates, interval, time and destination remain intact. Previously sent messages stay in their original chat.

@@ -4,6 +4,22 @@ import { UserError } from "./user-error.js";
 const DAY = 86400000;
 // Backward-compatible read: existing stored versions keep their weeks field untouched.
 export const intervalDays = version => version.intervalDays ?? version.weeks * 7;
+export const splitWeek = v => v.weekSplit === 3 || v.weekSplit === 4;
+export const frequencyLabel = v => splitWeek(v) ? (v.weekSplit === 4 ? "Mon–Thu / Fri–Sun" : "Mon–Wed / Thu–Sun") : `every ${intervalDays(v)} calendar day(s)`;
+const weekPosition = day => ((day + 3) % 7 + 7) % 7;
+const slotNumber = (day, split) => Math.floor((day + 3) / 7) * 2 + (weekPosition(day) >= split ? 1 : 0);
+export function alignSplitStart(v) {
+  if (splitWeek(v)) {
+    const day = dateNumber(v.startDate), pos = weekPosition(day);
+    v.startDate = dateString(day - pos + (pos >= v.weekSplit ? v.weekSplit : 0));
+  }
+  return v;
+}
+export function dateAtOffset(v, offset) {
+  if (!splitWeek(v)) return dateString(dateNumber(v.startDate) + offset * intervalDays(v));
+  const slot = slotNumber(dateNumber(v.startDate), v.weekSplit) + offset;
+  return dateString(Math.floor(slot / 2) * 7 - 3 + (slot % 2 ? v.weekSplit : 0));
+}
 // The selected destination is immediate; saved message records retain their original chat.
 export const deliveryTarget = model => model.versions.at(-1).chatId;
 export const dateString = day => new Date(day * DAY).toISOString().slice(0, 10);
@@ -35,11 +51,11 @@ export function assignment(model, index) {
   const roomId = model.overrides[index] ?? eligible[offset % eligible.length].id;
   const room = v.rooms.find(r => r.id === roomId);
   if (!room) throw new UserError("Invalid saved room assignment.");
-  const dueDate = dateString(dateNumber(v.startDate) + offset * intervalDays(v));
+  const dueDate = dateAtOffset(v, offset);
   const following = model.versions.find(n => n.baseIndex === index + 1);
-  const endDate = following?.startDate ?? dateString(dateNumber(dueDate) + intervalDays(v));
+  const endDate = following?.startDate ?? dateAtOffset(v, offset + 1);
   const endAt = warsawInstant(endDate, following?.hour ?? v.hour, following?.minute ?? v.minute);
-  return { index, roomId, room: room.name, color: roomColor(model, room), dueDate, endDate, endAt, chatId: v.chatId, version: v.id, frequencyWeeks: intervalDays(v) / 7,
+  return { index, roomId, room: room.name, color: roomColor(model, room), dueDate, endDate, endAt, chatId: v.chatId, version: v.id, frequencyWeeks: splitWeek(v) ? (dateNumber(endDate) - dateNumber(dueDate)) / 7 : intervalDays(v) / 7,
     dueAt: warsawInstant(dueDate, v.hour, v.minute) };
 }
 
@@ -47,7 +63,8 @@ export function current(model, now) {
   const time = now.getTime();
   const v = model.versions.findLast(v => warsawInstant(v.startDate, v.hour, v.minute) <= time);
   if (!v) return null;
-  let offset = Math.floor((Math.floor(localWall(time) / DAY) - dateNumber(v.startDate)) / intervalDays(v));
+  const localDay = Math.floor(localWall(time) / DAY);
+  let offset = splitWeek(v) ? slotNumber(localDay,v.weekSplit)-slotNumber(dateNumber(v.startDate),v.weekSplit) : Math.floor((localDay - dateNumber(v.startDate)) / intervalDays(v));
   let index = v.baseIndex + Math.max(0, offset);
   if (v.endIndex != null) index = Math.min(index, v.endIndex);
   if (assignment(model, index).dueAt > time) index--;
@@ -60,7 +77,9 @@ export function validateVersion(v) {
   if (!Array.isArray(v.rooms) || v.rooms.length < 1 || v.rooms.length > 12 ||
       v.rooms.some(r => !/^[a-zA-Z0-9_-]{1,32}$/.test(r.id) || typeof r.name !== "string" || !r.name.trim() || r.name.length > 80 || /[\r\n\u0000-\u001f]/.test(r.name)) ||
       new Set(v.rooms.map(r => r.id)).size !== v.rooms.length) throw new UserError("Use 1–12 rooms with unique IDs and names of 1–80 characters.");
-  if (!Number.isInteger(intervalDays(v)) || intervalDays(v) < 1 || intervalDays(v) > 365) throw new UserError("Frequency must be 1–365 calendar days.");
+  if (v.weekSplit != null && !splitWeek(v)) throw new UserError("Choose a supported split-week schedule.");
+  if (splitWeek(v) && ![0,v.weekSplit].includes(weekPosition(dateNumber(v.startDate)))) throw new UserError("Split-week starts must be Monday or the second block’s first day.");
+  if (!splitWeek(v) && (!Number.isInteger(intervalDays(v)) || intervalDays(v) < 1 || intervalDays(v) > 365)) throw new UserError("Frequency must be 1–365 calendar days.");
   if (!Number.isInteger(v.hour) || v.hour < 0 || v.hour > 23 || !Number.isInteger(v.minute) || v.minute < 0 || v.minute > 59) throw new UserError("Enter a valid 24-hour time, such as 10:00.");
   if (!/^-?[1-9]\d{0,15}$/.test(v.chatId ?? "")) throw new UserError("Choose a registered target chat first.");
   if (v.excludedIds && (!Array.isArray(v.excludedIds) || v.excludedIds.some(id => !v.rooms.some(r => r.id === id)) || v.rooms.every(r => v.excludedIds.includes(r.id)))) throw new UserError("Keep at least one available room and valid room IDs.");
@@ -128,8 +147,31 @@ export class RuntimeRotation {
       if (record?.status === "uncertain") throw new UserError("Resolve uncertain reminder delivery first.");
     } else await this.assertFuture(model, [index]);
     const turn = assignment(model, index), version = model.versions.at(-1);
-    if (turn.version !== version.id) throw new UserError("Choose a turn after the pending settings change takes effect.");
     for (const [, record] of await this.storage.list({ prefix: "turn:" })) if (record.index > index || (!skipCurrent && record.index === index)) throw new UserError("A later turn has a delivery record; resolve it first.");
+    if (turn.version !== version.id) {
+      if (roomId) throw new UserError("Choose an insertion after the pending settings change takes effect.");
+      // Shift the room sequence across a pending boundary without shifting its calendar settings.
+      const activeVersion = model.versions.find(v => v.id === turn.version);
+      const end = activeVersion.endIndex;
+      const incoming = assignment(model,end+1);
+      const copy = await this.spliceTurn(model,end+1);
+      const eligible = activeVersion.rooms.filter(r => !activeVersion.excludedIds?.includes(r.id));
+      const offset = (index-activeVersion.baseIndex+1)%eligible.length;
+      const start = activeVersion.rooms.findIndex(r=>r.id===eligible[offset].id);
+      const segment = { ...structuredClone(activeVersion), id:`v${model.revision+1}-bridge-${index}`, baseIndex:index, startDate:turn.dueDate,
+        rooms:[...activeVersion.rooms.slice(start),...activeVersion.rooms.slice(0,start)] };
+      if (!segment.rooms.some(r=>r.id===incoming.roomId)) {
+        segment.rooms.push({id:incoming.roomId,name:incoming.room});
+        segment.excludedIds=[...(segment.excludedIds??[]),incoming.roomId];
+      }
+      copy.versions = copy.versions.filter(v=>v.id!==activeVersion.id);
+      if(activeVersion.baseIndex<index) copy.versions.push({...structuredClone(activeVersion),endIndex:index-1});
+      copy.versions.push(segment);copy.versions.sort((a,b)=>a.baseIndex-b.baseIndex);
+      for(const key of Object.keys(copy.overrides)) if(+key>=index && +key<=end) delete copy.overrides[key];
+      for(const [key,value] of Object.entries(model.overrides)) if(+key>index && +key<=end) copy.overrides[+key-1]=value;
+      copy.overrides[end]=incoming.roomId;
+      return copy;
+    }
     const eligible = version.rooms.filter(r => !version.excludedIds?.includes(r.id));
     if (roomId && !eligible.some(r => r.id === roomId)) throw new UserError("Choose an available room.");
     const offset = (index - version.baseIndex + (roomId ? 0 : 1)) % eligible.length;
@@ -150,7 +192,7 @@ export class RuntimeRotation {
       copy.versions.push({ ...suffix, id: `v${model.revision + 1}-insert`, endIndex: index });
       overrides[index] = roomId;
       suffix.baseIndex = index + 1;
-      suffix.startDate = dateString(dateNumber(turn.dueDate) + intervalDays(version));
+      suffix.startDate = dateAtOffset(version, index - version.baseIndex + 1);
     }
     copy.versions.push(suffix); copy.overrides = overrides;
     return copy;
@@ -167,7 +209,7 @@ export class RuntimeRotation {
     if (!reset && active && start <= active.dueAt) {
       throw new UserError("The new start must be after the current turn's start. Existing turns cannot be rewritten.");
     }
-    const followingDate = dateString(dateNumber(draft.startDate) + intervalDays(draft));
+    const followingDate = dateAtOffset(draft, 1);
     if (warsawInstant(followingDate, draft.hour, draft.minute) <= now.getTime()) {
       throw new UserError("Choose a start in the current period or the future, not an already-ended period.");
     }

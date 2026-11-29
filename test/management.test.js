@@ -971,3 +971,65 @@ test("weekday picker uses the current Warsaw Monday-Sunday week, not the draft d
     assert.equal(await f.storage.get("runtime:v1"),undefined);
   }
 });
+
+
+test("split weeks alternate fixed weekday boundaries and preserve exact cutovers", async () => {
+  for(const split of [3,4]) {
+    const f=setup(true);const model=await f.engine.runtime.read();model.versions[0].weekSplit=split;
+    const second=split===4?"2026-11-13":"2026-11-12";
+    assert.deepEqual([0,1,2,3].map(i=>assignment(model,i).dueDate),["2026-11-09",second,"2026-11-16",split===4?"2026-11-20":"2026-11-19"]);
+    assert.equal(assignment(model,0).endDate,second);
+    assert.equal(current(model,new Date(second+"T08:59:59Z")).index,0);
+    assert.equal(current(model,new Date(second+"T09:00:00Z")).index,1);
+    assert.equal(current(model,new Date("2026-11-16T08:59:59Z")).index,1);
+    assert.equal(current(model,new Date("2026-11-16T09:00:00Z")).index,2);
+    await f.storage.put("runtime:v1",model);f.setTime(second+"T09:00:00Z");
+    await f.engine.tick();assert.equal((await f.engine.tick()).status,"already_sent");
+  }
+});
+
+test("split-week second-block anchors, year boundaries and DST stay on calendar weekdays", async () => {
+  const f=setup();const model=await f.engine.runtime.read();const v=model.versions[0];v.weekSplit=4;v.startDate="2027-03-26";
+  assert.equal(assignment(model,1).dueDate,"2027-03-29");
+  assert.equal(new Date(assignment(model,1).dueAt).toISOString(),"2027-03-29T08:00:00.000Z");
+  assert.equal(assignment(model,1).dueAt-assignment(model,0).dueAt,71*3600000);
+  v.startDate="2026-10-23";
+  assert.equal(assignment(model,1).dueAt-assignment(model,0).dueAt,73*3600000);
+  v.startDate="2026-12-28";
+  assert.equal(assignment(model,1).dueDate,"2027-01-01");assert.equal(assignment(model,2).dueDate,"2027-01-04");
+});
+
+test("split-week insertion and skips shift rooms without drifting weekday dates", async () => {
+  const f=setup();let model=await f.engine.runtime.read();model.versions[0].weekSplit=4;
+  const dates=Array.from({length:8},(_,i)=>assignment(model,i).dueDate);
+  const inserted=await f.engine.runtime.spliceTurn(model,1,"room3");
+  assert.deepEqual(Array.from({length:8},(_,i)=>assignment(inserted,i).dueDate),dates);
+  assert.deepEqual([0,1,2,3].map(i=>assignment(inserted,i).room),["Vladimir","Roman","Kristina & Nazar","Keith"]);
+  const skipped=await f.engine.runtime.spliceTurn(inserted,1);
+  assert.deepEqual(Array.from({length:8},(_,i)=>assignment(skipped,i).dueDate),dates);
+  assert.deepEqual([0,1,2,3].map(i=>assignment(skipped,i).room),["Vladimir","Kristina & Nazar","Keith","Roman"]);
+});
+
+test("split-week menu is draft-only until confirmed and can return to custom days", async () => {
+  const f=setup();f.setTime("2026-11-11T12:00:00Z");const id=await f.open();await f.click(id,"reset");await f.click(id,"frequency");await f.click(id,"weeksplit",4);
+  let session=await f.storage.get("menu:"+id);assert.equal(session.draft.startDate,"2026-11-09");assert.equal(session.draft.weekSplit,4);
+  assert.equal(await f.storage.get("runtime:v1"),undefined);
+  await f.click(id,"preview");assert.match((await f.storage.get("menu:"+id)).preview,/Mon–Thu \/ Fri–Sun/);await f.click(id,"confirm");
+  assert.equal((await f.engine.runtime.read()).versions.at(-1).weekSplit,4);
+  await f.click(id,"admin");await f.click(id,"settings");await f.click(id,"frequency");await f.click(id,"period",3);
+  session=await f.storage.get("menu:"+id);assert.equal(session.draft.weekSplit,undefined);assert.equal(session.draft.intervalDays,3);
+});
+
+test("skip current crosses pending schedule versions without changing pending timing or history", async () => {
+  const f=setup(true);f.setTime("2026-11-09T12:00:00Z");await f.engine.tick();
+  const record=await f.storage.get("turn:0");let model=await f.engine.runtime.read();const draft=await f.engine.runtime.draft(model);
+  draft.startDate="2026-11-20";draft.weekSplit=4;draft.hour=11;draft.chatId="-200";
+  model=await f.engine.runtime.migrate(model,draft);await f.storage.put("runtime:v1",model);
+  const expected=Array.from({length:6},(_,i)=>assignment(model,i));
+  const id=await f.open(true,f.privateChat);await f.click(id,"edit");await f.click(id,"skipcurrent");await f.click(id,"confirm");
+  const changed=await f.engine.runtime.read();
+  for(let i=0;i<5;i++){assert.equal(assignment(changed,i).roomId,expected[i+1].roomId);assert.equal(assignment(changed,i).dueAt,expected[i].dueAt);}
+  assert.equal(changed.versions.at(-1).weekSplit,4);assert.equal(changed.versions.at(-1).chatId,"-200");
+  assert.equal((await f.storage.get("turn:0")).messageId,record.messageId);
+  assert.equal((await f.storage.get("turn:0")).chatId,record.chatId);
+});
