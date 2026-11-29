@@ -3,14 +3,21 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "test": "node --test",
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --env dev",
     "deploy": "wrangler deploy",
     "check": "wrangler deploy --dry-run",
     "admin": "node --env-file-if-exists=.env scripts/admin.js",
-    "init-secrets": "node scripts/init-secrets.js"
+    "init-secrets": "node scripts/init-secrets.js",
+    "deploy:dev": "wrangler deploy --env dev",
+    "check:dev": "wrangler deploy --env dev --dry-run",
+    "admin:dev": "node --env-file=.env.dev scripts/admin.js"
   },
-  "devDependencies": { "wrangler": "4.156.2" }
+  "devDependencies": {
+    "wrangler": "4.156.2"
+  }
 }

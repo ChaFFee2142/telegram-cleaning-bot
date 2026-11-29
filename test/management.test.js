@@ -109,7 +109,8 @@ test("admin menus refuse unrelated groups, expired screens and foreign messages"
   assert.equal(result.status, "ignored");
   f.setTime("2026-11-03T13:00:00Z");
   await f.click(id, "toggle");
-  assert.equal((await f.storage.get(`menu:${id}`)).screen, "admin");
+  assert.equal(await f.storage.get(`menu:${id}`), undefined);
+  assert.ok(f.calls.some(c => c.method === "deleteMessage" && c.payload.message_id === s.messageId));
 });
 
 test("test from group reuses production renderer, posts privately and isolates completions", async () => {
@@ -1032,4 +1033,113 @@ test("skip current crosses pending schedule versions without changing pending ti
   assert.equal(changed.versions.at(-1).weekSplit,4);assert.equal(changed.versions.at(-1).chatId,"-200");
   assert.equal((await f.storage.get("turn:0")).messageId,record.messageId);
   assert.equal((await f.storage.get("turn:0")).chatId,record.chatId);
+});
+
+test("menu activity renews idle timeout and paused ticks clean expired messages", async () => {
+  const f = setup(false), id = await f.open();
+  f.setTime("2026-11-03T12:25:00Z");
+  await f.click(id, "schedule");
+  f.setTime("2026-11-03T12:40:00Z");
+  await f.menu.cleanupExpired();
+  assert.ok(await f.storage.get(`menu:${id}`));
+  const store = new RotationStore({ storage: f.storage }, { ADMIN_USER_IDS: "17", BOT_ENABLED: "false" });
+  store.engine = f.engine;
+  f.setTime("2026-11-03T12:55:00Z");
+  const response = await store.fetch(new Request("https://internal/tick", { method: "POST", body: JSON.stringify({ payload: {} }) }));
+  assert.equal((await response.json()).status, "disabled");
+  assert.equal(await f.storage.get(`menu:${id}`), undefined);
+  assert.equal(f.calls.filter(c => c.method === "deleteMessage").length, 1);
+});
+
+test("cleanup retries failures and removes dead buttons when deletion is unavailable", async () => {
+  const f = setup(), id = await f.open();
+  const s = await f.storage.get(`menu:${id}`);
+  await f.storage.put(`input:${s.chatId}:${s.owner}`, id);
+  f.setTime("2026-11-03T13:00:00Z");
+  f.engine.telegram = async () => { throw new Error("TELEGRAM_429"); };
+  await f.menu.cleanupExpired();
+  assert.ok(await f.storage.get(`menu:${id}`));
+  f.engine.telegram = async (method, payload) => {
+    if (method === "deleteMessage") throw new Error("TELEGRAM_MESSAGE_CANNOT_DELETE");
+    return f.api(method, payload);
+  };
+  await f.menu.cleanupExpired();
+  assert.deepEqual(f.calls.at(-1).payload.reply_markup.inline_keyboard, []);
+  assert.equal(await f.storage.get(`menu:${id}`), undefined);
+  assert.equal(await f.storage.get(`input:${s.chatId}:${s.owner}`), undefined);
+});
+
+test("opening a replacement cleans expired menus without touching active ones", async () => {
+  const f = setup(), old = await f.open();
+  f.setTime("2026-11-03T12:31:00Z");
+  const fresh = await f.open();
+  assert.equal(await f.storage.get(`menu:${old}`), undefined);
+  assert.ok(await f.storage.get(`menu:${fresh}`));
+  await f.menu.cleanupExpired();
+  assert.equal(f.calls.filter(c => c.method === "deleteMessage").length, 1);
+});
+
+test("skip current crosses pending settings and roster changes while dates and swaps stay intact", async () => {
+  for (const nextStart of [1, 3]) {
+    const f = setup(true);
+    f.setTime("2026-11-09T12:00:00Z");
+    let model = await f.engine.runtime.read();
+    const original = structuredClone(model.versions[0]);
+    model.versions[0].endIndex = nextStart - 1;
+    model.versions.push({ ...original, id: "pending", baseIndex: nextStart,
+      startDate: nextStart === 1 ? "2026-11-12" : "2026-11-30",
+      hour: 18, minute: 30, intervalDays: 3,
+      rooms: [original.rooms[2], { id: "new", name: "New housemate" }, original.rooms[1]],
+      excludedIds: [original.rooms[1].id],
+    });
+    model.overrides[nextStart] = "new";
+    model.overrides[nextStart + 1] = original.rooms[2].id;
+    await f.storage.put("runtime:v1", model);
+    await f.engine.tick();
+    const oldRecord = await f.storage.get("turn:0");
+    const id = await f.open(false, f.group, 99);
+    for (let repeat = 0; repeat < 3; repeat++) {
+      const before = await f.engine.runtime.read();
+      await f.click(id, "edit", undefined, 99);
+      await f.click(id, "skipcurrent", undefined, 99);
+      assert.equal((await f.storage.get(`menu:${id}`)).screen, "confirm");
+      await f.click(id, "confirm", undefined, 99);
+      const after = await f.engine.runtime.read();
+      for (let i = 0; i < 100; i++) {
+        const actual = assignment(after, i), slot = assignment(before, i), source = assignment(before, i + 1);
+        assert.equal(actual.roomId, source.roomId, `room at ${i}`);
+        assert.equal(actual.room, source.room);
+        for (const field of ["dueAt", "dueDate", "endAt", "endDate", "chatId"]) assert.equal(actual[field], slot[field], `${field} at ${i}`);
+      }
+      assert.equal(current(after, f.engine.now()).index, 0);
+      assert.equal((await f.storage.get("turn:0")).messageId, oldRecord.messageId);
+    }
+  }
+});
+
+test("skip current keeps past assignments and dates through a DST change", async () => {
+  const f = setup(); f.setTime("2027-03-22T12:00:00Z");
+  const model = await f.engine.runtime.read(), index = current(model, f.engine.now()).index;
+  const beforePast = assignment(model, index - 1);
+  const draft = await f.engine.runtime.draft(model);
+  draft.intervalDays = 3; draft.hour = 2; draft.minute = 30;
+  const pending = await f.engine.runtime.migrate(model, draft);
+  const shifted = await f.engine.runtime.spliceTurn(pending, index, undefined, true);
+  assert.deepEqual(assignment(shifted, index - 1), beforePast);
+  for (let i = index; i < index + 40; i++) {
+    assert.equal(assignment(shifted, i).roomId, assignment(pending, i + 1).roomId);
+    assert.equal(assignment(shifted, i).dueAt, assignment(pending, i).dueAt);
+    assert.equal(assignment(shifted, i).endAt, assignment(pending, i).endAt);
+  }
+});
+
+test("dev bot accepts its addressed commands and ignores the production username", async () => {
+  const f = setup();
+  const store = new RotationStore({ storage: f.storage }, { ADMIN_USER_IDS: "17", BOT_USERNAME: "cleaning_dev_bot" });
+  store.engine = f.engine;
+  const send = (text, message_id) => store.fetch(new Request("https://internal/telegram", { method: "POST", body: JSON.stringify({ payload: { message: { text, message_id, from: { id: 17 }, chat: f.privateChat } } }) }));
+  await send("/menu@boiko_n8n_test_bot", 1);
+  assert.equal(f.calls.length, 0);
+  await send("/menu@cleaning_dev_bot", 2);
+  assert.equal(f.calls.filter(c => c.method === "sendMessage").length, 1);
 });

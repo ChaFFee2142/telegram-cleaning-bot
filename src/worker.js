@@ -1,3 +1,4 @@
+import { parseCommand } from "./commands.js";
 import { registerChat } from "./setup.js";
 import { rotation } from "./config.js";
 import { ManagedEngine } from "./managed-engine.js";
@@ -70,7 +71,7 @@ export class RotationStore {
   async handle(request) {
     const { payload, origin } = await request.json();
     const path = new URL(request.url).pathname;
-    const admin = new ManagementMenu(this.engine, this.env.ADMIN_USER_IDS);
+    const admin = new ManagementMenu(this.engine, this.env.ADMIN_USER_IDS, this.env.BOT_USERNAME);
     if (path === "/admin/status") return json({ enabled: this.env.BOT_ENABLED === "true", telegramAdminConfigured: admin.ids.size > 0, ...await this.engine.status() });
     if (path === "/admin/resolve") return json(await this.engine.resolve(payload));
     if (path === "/admin/commands") {
@@ -100,6 +101,7 @@ export class RotationStore {
         last_error_date: info.last_error_date, last_error_message: info.last_error_message });
     }
     if (path === "/tick") {
+      await admin.cleanupExpired();
       await admin.repairTests();
       if (this.engine.runtime ? !(await this.engine.runtime.read()).enabled : this.env.BOT_ENABLED !== "true") return json({ status: "disabled" });
       return json(await this.engine.tick());
@@ -113,16 +115,16 @@ export class RotationStore {
         return json(await this.engine.callback(query));
       }
       const message = payload.message;
-      const command = /^\/(admin|menu)(?:@boiko_n8n_test_bot)?\s*$/i.exec(message?.text ?? "");
-      if (command) return json(await admin.open(message, command[1].toLowerCase() === "admin"));
-      if (message && /^\/schedule(?:@boiko_n8n_test_bot)?(?:\s|$)/i.test(message.text ?? "")) {
+      const command = parseCommand(message?.text, this.env.BOT_USERNAME);
+      if (command && ["admin", "menu"].includes(command.name) && !command.args) return json(await admin.open(message, command.name === "admin"));
+      if (command?.name === "schedule") {
         if (admin.isAdmin(message.from) && message.chat?.type === "private" && this.engine.runtime) {
           // Admins can inspect the household rotation in their own private menu.
           return json(await admin.open(message, true, "schedule"));
         }
         return json(await this.engine.postSchedule(message, this.env.BOT_ENABLED === "true"));
       }
-      if (message && /^\/setup(?:@boiko_n8n_test_bot)?\s*$/i.test(message.text ?? "")) {
+      if (command?.name === "setup" && !command.args) {
         await registerChat(this, admin, message);
         return json({ ok: true });
       }
@@ -138,7 +140,7 @@ export class RotationStore {
       scope: { type: "default" }, language_code: "",
     });
     await this.telegram("setChatMenuButton", { menu_button: { type: "commands" } });
-    const admin = new ManagementMenu(this.engine, this.env.ADMIN_USER_IDS);
+    const admin = new ManagementMenu(this.engine, this.env.ADMIN_USER_IDS, this.env.BOT_USERNAME);
     for (const id of admin.ids) {
       await this.telegram("setMyCommands", {
         commands, scope: { type: "chat", chat_id: id }, language_code: "",

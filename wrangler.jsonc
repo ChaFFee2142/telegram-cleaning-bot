@@ -13,5 +13,16 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RotationStore"] }],
   // Independent backup: check every 10 minutes. UTC; local time is evaluated in code.
   "triggers": { "crons": ["*/10 * * * *"] },
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  "env": {
+    "dev": {
+      "name": "telegram-cleaning-bot-dev",
+      "vars": { "BOT_ENABLED": "false", "BOT_USERNAME": "boiko_n8n_test_DEV_bot" },
+      "durable_objects": {
+        "bindings": [{ "name": "ROTATION", "class_name": "RotationStore" }]
+      },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RotationStore"] }],
+      "triggers": { "crons": ["*/10 * * * *"] }
+    }
+  }
 }

@@ -1,3 +1,4 @@
+import { parseCommand } from "./commands.js";
 import { colorMap, roomLabel, ROOM_COLORS, availableColors } from "./room-colors.js";
 import { assignment, current, nextIndex, dateString, intervalDays, validateVersion, deliveryTarget, warsawInstant, splitWeek, frequencyLabel, alignSplitStart } from "./runtime.js";
 import { dateNumber, reminderContent } from "./schedule.js";
@@ -16,6 +17,7 @@ export function parseAdminIds(value) {
   if (!parts.length || parts.some(id => !/^[1-9]\d{0,15}$/.test(id))) return new Set();
   return new Set(parts);
 }
+const MENU_IDLE_MS = 30 * 60 * 1000;
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const timeText = v => `${String(v.hour).padStart(2, "0")}:${String(v.minute).padStart(2, "0")}`;
 // Reset uses the original household order, not the phase of the last schedule version.
@@ -26,7 +28,7 @@ const freshOrder = rooms => [...rooms].sort((a,b) => {
 const cleanName = name => String(name || "Housemate").replace(/[\r\n\u0000-\u001f]/g, " ").slice(0, 80);
 
 export class ManagementMenu {
-  constructor(engine, ids) { this.engine = engine; this.storage = engine.storage; this.ids = parseAdminIds(ids); }
+  constructor(engine, ids, username) { this.username = username; this.engine = engine; this.storage = engine.storage; this.ids = parseAdminIds(ids); }
   now() { return this.engine.now(); }
   id() { return this.engine.uuid().replaceAll("-", ""); }
   api(method, payload) { return this.engine.telegram(method, payload); }
@@ -183,6 +185,35 @@ export class ManagementMenu {
     return { text, reply_markup: { inline_keyboard: rows } };
   }
 
+  async cleanupExpired() {
+    for (const [, s] of await this.storage.list({ prefix: "menu:" })) {
+      if (this.now().getTime() < s.expires) continue;
+      try { await this.removeExpired(s); }
+      catch { /* Keep the session so the next scheduled check retries cleanup. */ }
+    }
+  }
+
+  async removeExpired(s) {
+    if (s.messageId) {
+      const target = { chat_id: s.chatId, message_id: s.messageId };
+      try { await this.api("deleteMessage", target); }
+      catch (error) {
+        if (error.message !== "TELEGRAM_MESSAGE_NOT_FOUND") {
+          if (error.message !== "TELEGRAM_MESSAGE_CANNOT_DELETE") throw error;
+          // Telegram cannot delete older messages; at least remove dead buttons.
+          try {
+            await this.api("editMessageText", { ...target, text: "Menu expired. Send /menu to open a new one.", reply_markup: { inline_keyboard: [] } });
+          } catch (editError) {
+            if (editError.message !== "TELEGRAM_MESSAGE_NOT_FOUND") throw editError;
+          }
+        }
+      }
+    }
+    const inputKey = `input:${s.chatId}:${s.owner}`;
+    if (await this.storage.get(inputKey) === s.id) await this.storage.delete(inputKey);
+    await this.storage.delete(`menu:${s.id}`);
+  }
+
   async open(message, admin = false, screen) {
     if (!message?.from || message.from.is_bot || !Number.isSafeInteger(message.message_id)) return { status: "ignored" };
     if (admin && !this.isAdmin(message.from)) return { status: "unauthorized" };
@@ -190,9 +221,10 @@ export class ManagementMenu {
     const dedup = `menucmd:${message.chat.id}:${message.message_id}`;
     const oldId = await this.storage.get(dedup);
     if (oldId) return { status: "already_handled" };
+    await this.cleanupExpired();
     const s = { id: this.id().slice(0, 16), rev: 0, owner: admin ? String(message.from.id) : null,
       chatId: String(message.chat.id), private: message.chat.type === "private", threadId: message.message_thread_id,
-      screen: screen ?? (admin ? "admin" : "menu"), expires: this.now().getTime() + 1800000 };
+      screen: screen ?? (admin ? "admin" : "menu"), expires: this.now().getTime() + MENU_IDLE_MS };
     const content = await this.screen(s);
     await this.storage.put({ [dedup]: s.id, [`menu:${s.id}`]: s });
     let result;
@@ -223,10 +255,13 @@ export class ManagementMenu {
     if ((s.owner && s.owner !== String(query.from?.id)) || (!publicAction && !householdAction && !this.isAdmin(query.from))) {
       await this.engine.answer(query, "Only the authorized menu owner can manage this rotation. Use your own /admin."); return { status: "unauthorized" };
     }
-    if (this.now().getTime() > s.expires || !await this.allowedChat(query.message.chat, query.from)) {
-      await this.engine.answer(query, "This menu expired. Open /menu again."); return { status: "expired" };
+    if (this.now().getTime() >= s.expires || !await this.allowedChat(query.message.chat, query.from)) {
+      await this.engine.answer(query, "This menu expired. Open /menu again.");
+      if (this.now().getTime() >= s.expires) await this.removeExpired({ ...s, messageId: query.message.message_id });
+      return { status: "expired" };
     }
     await this.engine.answer(query, +revision === s.rev ? "" : "Menu refreshed. Please choose again.");
+    s.expires = this.now().getTime() + MENU_IDLE_MS;
     s.messageId ??= query.message.message_id;
     if (+revision !== s.rev) { await this.render(s); return { status: "stale" }; }
     s.rev++;
@@ -582,13 +617,15 @@ export class ManagementMenu {
     const id = await this.storage.get(`input:${message.chat.id}:${message.from.id}`);
     if (!id) return false;
     const s = await this.storage.get(`menu:${id}`);
-    if (!s || s.owner !== String(message.from.id) || s.screen !== "input" || this.now().getTime() > s.expires) return false;
-    const cancelling = /^\/cancel(?:@boiko_n8n_test_bot)?\s*$/i.test(message.text ?? "");
+    if (!s || s.owner !== String(message.from.id) || s.screen !== "input" || this.now().getTime() >= s.expires) return false;
+    const command = parseCommand(message.text, this.username);
+    const cancelling = command?.name === "cancel" && !command.args;
     if (!s.private && message.reply_to_message?.message_id !== s.messageId && !cancelling) return false;
     const dedup = `inputmsg:${message.chat.id}:${message.message_id}`;
     if (await this.storage.get(dedup)) return true;
     const text = message.text?.trim();
     if (!text) return false;
+    s.expires = this.now().getTime() + MENU_IDLE_MS;
     s.rev++; s.error = undefined;
     try {
       if (cancelling) { s.screen = "admin"; s.input = s.draft = undefined; }
